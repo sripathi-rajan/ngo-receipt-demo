@@ -64,6 +64,52 @@ def set_payment_notes(payment_id: str, existing_notes, new_notes: dict) -> bool:
         return False
 
 
+def _razorpay_get(path: str) -> dict:
+    key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
+    key_secret = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
+    if not (key_id and key_secret):
+        return {}
+    auth = base64.b64encode(f"{key_id}:{key_secret}".encode("utf-8")).decode("ascii")
+    req = urllib.request.Request(
+        f"https://api.razorpay.com/v1/{path}",
+        headers={"authorization": f"Basic {auth}", "user-agent": "Mozilla/5.0"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return {}
+
+
+def _description_from_obj(obj) -> str:
+    if not isinstance(obj, dict):
+        return ""
+    for key in ("description", "purpose", "campaign", "title"):
+        val = obj.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    notes = obj.get("notes")
+    if isinstance(notes, dict):
+        for key in ("purpose", "campaign", "description", "campaign_desc", "title"):
+            val = notes.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return ""
+
+
+def trace_payment_description(payment_id: str, order_id: str) -> str:
+    payment = _razorpay_get(f"payments/{payment_id}") if payment_id else {}
+    desc = _description_from_obj(payment)
+    notes = payment.get("notes") if isinstance(payment, dict) else None
+    link_id = str(notes.get("payment_link_id") or notes.get("payment_link") or "") if isinstance(notes, dict) else ""
+    if not desc and link_id:
+        desc = _description_from_obj(_razorpay_get(f"payment_links/{link_id}"))
+    if not desc and order_id:
+        desc = _description_from_obj(_razorpay_get(f"orders/{order_id}"))
+    return desc
+
+
 def load_rules(csv_path: str = "NGO_Campaign_Rules.csv") -> dict:
     rules = {}
     with open(csv_path, newline="", encoding="utf-8") as f:
@@ -251,6 +297,7 @@ def _call_groq(prompt: str, api_key: str):
 
 
 def generate_email_content(donor_name: str, formatted_amount: str, currency_upper: str, campaign_desc: str, donor_note: str, rule: dict):
+    is_general = rule.get("pillar_code") == "GC"
     fallback_subject = rule["email_subject"].replace("{name}", donor_name).replace("{amount}", formatted_amount)
     fallback_body = (
         rule["email_body"]
@@ -260,7 +307,10 @@ def generate_email_content(donor_name: str, formatted_amount: str, currency_uppe
         .replace("{amount}", formatted_amount)
         .replace("₹", f"{currency_upper} ")
     )
-    if campaign_desc:
+    if is_general and campaign_desc:
+        fallback_subject = f"Your contribution: {campaign_desc[:60]}"
+        fallback_body = f"Namaskaram {donor_name}, your generous contribution of {formatted_amount} towards {campaign_desc} is deeply appreciated."
+    elif campaign_desc:
         fallback_body += f"\n\nCampaign / Purpose: {campaign_desc}"
     if donor_note:
         fallback_body += f"\nYour Note: {donor_note}"
@@ -269,13 +319,21 @@ def generate_email_content(donor_name: str, formatted_amount: str, currency_uppe
         return fallback_subject, fallback_body
 
     note_part = f" Donor's personal note: '{donor_note}'." if donor_note else ""
-    prompt = (
-        f"Write a warm, respectful 3-sentence NGO donation thank-you email starting with 'Namaskaram {donor_name},'. "
-        f"The donor contributed {formatted_amount} under the pillar '{rule['pillar_name']}'. "
-        f"Campaign support description: '{campaign_desc or rule['pillar_name']}'.{note_part} "
-        f"Acknowledge both the specific campaign support description and the donor's personal note (if provided) naturally. "
-        f"Return valid JSON only with keys 'subject' and 'body'."
-    )
+    if is_general and campaign_desc:
+        prompt = (
+            f"Write a warm, respectful 3-sentence NGO donation email starting with 'Namaskaram {donor_name},'. "
+            f"The donor contributed {formatted_amount} for this stated purpose: '{campaign_desc}'.{note_part} "
+            f"Write it personally around that described purpose, not as a generic thank-you note, and do not mention any fund or pillar name. "
+            f"Return valid JSON only with keys 'subject' and 'body'."
+        )
+    else:
+        prompt = (
+            f"Write a warm, respectful 3-sentence NGO donation thank-you email starting with 'Namaskaram {donor_name},'. "
+            f"The donor contributed {formatted_amount} under the pillar '{rule['pillar_name']}'. "
+            f"Campaign support description: '{campaign_desc or rule['pillar_name']}'.{note_part} "
+            f"Acknowledge both the specific campaign support description and the donor's personal note (if provided) naturally. "
+            f"Return valid JSON only with keys 'subject' and 'body'."
+        )
 
     for caller, env_var in ((_call_gemini, "GEMINI_API_KEY"), (_call_groq, "GROQ_API_KEY")):
         api_key = os.getenv(env_var, "").strip()
@@ -393,6 +451,8 @@ def razorpay_webhook():
         or notes.get("comments")
         or ""
     )
+    if not raw_description:
+        raw_description = trace_payment_description(entity.get("id", ""), entity.get("order_id") or "")
 
     result = process_donation(
         payment_id=entity.get("id", ""),
