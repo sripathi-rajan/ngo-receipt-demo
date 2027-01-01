@@ -126,6 +126,9 @@ class Sandbox:
         self.stamps = []
         self.pdfs = []
         self._orig = (appmod.send_email, appmod.set_payment_notes, appmod.build_pdf, appmod._razorpay_get)
+        self._orig_wait = (appmod.PAGE_TRACE_WAIT, appmod.PAGE_TRACE_DELAY)
+        appmod.PAGE_TRACE_WAIT = 0
+        appmod.PAGE_TRACE_DELAY = 0.02
         orig_send, orig_notes, orig_pdf, orig_get = self._orig
 
         def send(to_email, subject, body, attachment_path, **kw):
@@ -151,6 +154,7 @@ class Sandbox:
 
     def __exit__(self, *a):
         appmod.send_email, appmod.set_payment_notes, appmod.build_pdf, appmod._razorpay_get = self._orig
+        appmod.PAGE_TRACE_WAIT, appmod.PAGE_TRACE_DELAY = self._orig_wait
         self.tmp.cleanup()
 
     def pay(self, payment_id, description, notes=None, order_id=None, event="payment.captured", link_entity=None):
@@ -355,6 +359,34 @@ def run_trace():
             ("campaign", res["campaign"], "Support the veda classes by your contribution"),
             ("email subject", email["subject"], subj),
         ], f"expected -> GS / '{PILLAR_NAMES['GS']}' / subject '{subj}'")
+
+        calls = {"n": 0}
+        def fake_get_late(path):
+            if path == "payments/pay_trace_late":
+                return {"id": "pay_trace_late", "description": None, "notes": {}}
+            if path == "payment_pages?count=100":
+                return {"items": [{"id": "pl_UJ6LM92atnLqUp", "title": "GS-25 Gnaynam Series Class",
+                                   "description": "Support the veda classes by your contribution"}]}
+            if path == "payment_pages/pl_UJ6LM92atnLqUp/payments":
+                calls["n"] += 1
+                pays = [] if calls["n"] == 1 else [{"payment_id": "pay_trace_late"}]
+                return {"id": "pl_UJ6LM92atnLqUp", "title": "GS-25 Gnaynam Series Class",
+                        "description": "Support the veda classes by your contribution", "payments": pays}
+            return {}
+        appmod._razorpay_get = fake_get_late
+        appmod.PAGE_TRACE_WAIT = 2
+        try:
+            status, res = sb.pay("pay_trace_late", "", notes={})
+        finally:
+            appmod.PAGE_TRACE_WAIT = 0
+        subj, _ = expected_email("GS", "Support the veda classes by your contribution", donor="Devotee")
+        email = sb.emails[-1]
+        verify("trace retries until payment appears on page (async membership) -> GS", [
+            ("pillar_code", res["pillar_code"], "GS"),
+            ("campaign", res["campaign"], "Support the veda classes by your contribution"),
+            ("email subject", email["subject"], subj),
+            ("page payments polled", calls["n"] >= 2, True),
+        ], f"expected -> first poll empty, second poll lists payment -> GS / subject '{subj}'")
 
         quill_desc = json.dumps({
             "value": [{"insert": "Support the veda classes by your contribution\n"}],

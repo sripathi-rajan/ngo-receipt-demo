@@ -7,6 +7,7 @@ import os
 import re
 import smtplib
 import sqlite3
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -20,6 +21,10 @@ app = Flask(__name__)
 RECEIPT_DIR = Path("receipts")
 RECEIPT_DIR.mkdir(exist_ok=True)
 DB_PATH = Path("processed.db")
+# Razorpay attaches a captured payment to its Payment Page's payments[] a few
+# seconds after the webhook fires; poll briefly before falling back to GC.
+PAGE_TRACE_WAIT = float(os.getenv("PAGE_TRACE_WAIT_SECONDS", "40"))
+PAGE_TRACE_DELAY = float(os.getenv("PAGE_TRACE_DELAY_SECONDS", "2"))
 
 
 def init_db():
@@ -927,6 +932,20 @@ def razorpay_webhook():
         page_title, page_desc = trace_payment_page(
             payment_id, entity.get("order_id") or "", remote_payment, link_entity
         )
+        if not (page_title or page_desc):
+            deadline = time.monotonic() + PAGE_TRACE_WAIT
+            delay = PAGE_TRACE_DELAY
+            while time.monotonic() < deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(delay, remaining))
+                page_title, page_desc = trace_payment_page(
+                    payment_id, entity.get("order_id") or "", remote_payment, link_entity
+                )
+                if page_title or page_desc:
+                    break
+                delay = min(delay * 2, 8)
     if not raw_description:
         raw_description = page_desc
 
