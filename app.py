@@ -7,6 +7,7 @@ import os
 import re
 import smtplib
 import sqlite3
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from email.message import EmailMessage
@@ -78,6 +79,11 @@ def _razorpay_get(path: str) -> dict:
     try:
         with urllib.request.urlopen(req, timeout=8) as resp:
             return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            return json.loads(exc.read().decode("utf-8"))
+        except Exception:
+            return {"error": {"description": f"HTTP {exc.code}"}}
     except Exception:
         return {}
 
@@ -533,6 +539,57 @@ def process_donation(
 @app.get("/health")
 def health():
     return jsonify({"status": "ok", "commit": os.getenv("RENDER_GIT_COMMIT", "")[:7]})
+
+
+@app.get("/debug/payment/<payment_id>")
+def debug_payment(payment_id):
+    secret = os.getenv("RAZORPAY_WEBHOOK_SECRET", "")
+    if secret and request.args.get("secret", "") != secret:
+        return jsonify({"error": "forbidden"}), 403
+    key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
+    key_secret = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
+    info = {
+        "keys_present": bool(key_id and key_secret),
+        "key_mode": "test" if key_id.startswith("rzp_test_") else ("live" if key_id.startswith("rzp_live_") else ""),
+    }
+    payment = _razorpay_get(f"payments/{payment_id}")
+    if not (isinstance(payment, dict) and payment and "error" not in payment):
+        info["payment_found"] = False
+        err = payment.get("error") if isinstance(payment, dict) else None
+        info["razorpay_error"] = (err or {}).get("description") if isinstance(err, dict) else ""
+        return jsonify(info)
+    info["payment_found"] = True
+    info["payment_description"] = payment.get("description")
+    info["payment_notes"] = payment.get("notes")
+    order_id = str(payment.get("order_id") or "")
+    info["payment_order_id"] = order_id
+    order = _razorpay_get(f"orders/{order_id}") if order_id else {}
+    order_ok = isinstance(order, dict) and order and "error" not in order
+    info["order_found"] = order_ok
+    if order_ok:
+        info["order_product_id"] = order.get("product_id")
+        info["order_product_type"] = order.get("product_type")
+    else:
+        err = order.get("error") if isinstance(order, dict) else None
+        info["order_error"] = (err or {}).get("description") if isinstance(err, dict) else ""
+    tried = []
+    product_id = str(order.get("product_id") or "") if order_ok else ""
+    if product_id:
+        for candidate in (f"plink_{product_id}", f"pl_{product_id}", product_id):
+            link_obj = _razorpay_get(f"payment_links/{candidate}")
+            ok = isinstance(link_obj, dict) and link_obj and "error" not in link_obj
+            tried.append({"id": candidate, "found": ok})
+            if ok:
+                t, d = _page_title_and_desc(link_obj)
+                info["link_keys"] = sorted(link_obj.keys())
+                info["link_title"] = t
+                info["link_description"] = d
+                break
+    info["links_tried"] = tried
+    page_title, page_desc = trace_payment_page(payment_id, "", payment)
+    info["trace_page_title"] = page_title
+    info["trace_page_desc"] = page_desc
+    return jsonify(info)
 
 
 @app.post("/webhook/razorpay")
