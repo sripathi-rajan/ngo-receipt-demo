@@ -110,6 +110,10 @@ def trace_payment_description(payment_id: str, order_id: str) -> str:
     return desc
 
 
+def _norm_text(value: str, default: str) -> str:
+    return (value or default).replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
 def load_rules(csv_path: str = "NGO_Campaign_Rules.csv") -> dict:
     rules = {}
     with open(csv_path, newline="", encoding="utf-8") as f:
@@ -118,9 +122,9 @@ def load_rules(csv_path: str = "NGO_Campaign_Rules.csv") -> dict:
             if code:
                 rules[code] = {
                     "pillar_code": code,
-                    "pillar_name": (row.get("pillar_name") or "General Corpus").strip(),
-                    "email_subject": (row.get("email_subject") or "Thank you for your donation").strip(),
-                    "email_body": (row.get("email_body") or "Namaskaram {name}, thank you for your donation of {amount}.").strip(),
+                    "pillar_name": _norm_text(row.get("pillar_name"), "General Corpus"),
+                    "email_subject": _norm_text(row.get("email_subject"), "Thank you for your donation").replace("\n", " "),
+                    "email_body": _norm_text(row.get("email_body"), "Namaskaram {name}, thank you for your donation of {amount}."),
                 }
     return rules
 
@@ -298,9 +302,9 @@ def _call_groq(prompt: str, api_key: str):
 
 def generate_email_content(donor_name: str, formatted_amount: str, currency_upper: str, campaign_desc: str, donor_note: str, rule: dict):
     is_general = rule.get("pillar_code") == "GC"
-    fallback_subject = rule["email_subject"].replace("{name}", donor_name).replace("{amount}", formatted_amount)
-    fallback_body = (
-        rule["email_body"]
+    pillar_name = rule["pillar_name"]
+    fallback_subject = (
+        rule["email_subject"]
         .replace("{name}", donor_name)
         .replace("INR {amount}", formatted_amount)
         .replace("₹{amount}", formatted_amount)
@@ -308,29 +312,50 @@ def generate_email_content(donor_name: str, formatted_amount: str, currency_uppe
         .replace("₹", f"{currency_upper} ")
     )
     if is_general and campaign_desc:
-        fallback_subject = f"Your contribution: {campaign_desc[:60]}"
-        fallback_body = f"Namaskaram {donor_name}, your generous contribution of {formatted_amount} towards {campaign_desc} is deeply appreciated."
+        fallback_subject = f"Dhanyavaadah for your generous contribution: {campaign_desc[:60]}"
+
+    template = (
+        rule["email_body"]
+        .replace("{name}", donor_name)
+        .replace("INR {amount}", formatted_amount)
+        .replace("₹{amount}", formatted_amount)
+        .replace("{amount}", formatted_amount)
+        .replace("₹", f"{currency_upper} ")
+    )
+    campaign_value = campaign_desc or (pillar_name if not is_general else "our General Corpus")
+    if "{campaign}" in template:
+        template = template.replace("{campaign}", campaign_value)
     elif campaign_desc:
-        fallback_body += f"\n\nCampaign / Purpose: {campaign_desc}"
-    if donor_note:
-        fallback_body += f"\nYour Note: {donor_note}"
+        template += f"\n\nCampaign / Purpose: {campaign_desc}"
+    if "{note}" in template:
+        template = template.replace("{note}", donor_note)
+    elif donor_note:
+        template += f"\nYour Note: {donor_note}"
+    if not donor_note:
+        template = re.sub(r"(?m)^[ \t]*Your Note:[ \t]*\r?\n?", "", template)
+    fallback_body = re.sub(r"\n{3,}", "\n\n", template).strip()
 
     if not campaign_desc and not donor_note:
         return fallback_subject, fallback_body
 
     note_part = f" Donor's personal note: '{donor_note}'." if donor_note else ""
+    style = (
+        f"Write in a professional, traditional South Indian Brahmin (Vaidika) style: begin with 'Namaskaram {donor_name},' on its own line, "
+        "use Sanskrit-derived terms such as dhanyavaadah, seva and kainkaryam naturally, invoke the grace of the Divine on the donor and family, "
+        "and close with 'With pranams,' on its own line followed by 'NGO Receipts Team'."
+    )
     if is_general and campaign_desc:
         prompt = (
-            f"Write a warm, respectful 3-sentence NGO donation email starting with 'Namaskaram {donor_name},'. "
+            f"Write a respectful NGO donation email of three short paragraphs. {style} "
             f"The donor contributed {formatted_amount} for this stated purpose: '{campaign_desc}'.{note_part} "
             f"Write it personally around that described purpose, not as a generic thank-you note, and do not mention any fund or pillar name. "
             f"Return valid JSON only with keys 'subject' and 'body'."
         )
     else:
         prompt = (
-            f"Write a warm, respectful 3-sentence NGO donation thank-you email starting with 'Namaskaram {donor_name},'. "
-            f"The donor contributed {formatted_amount} under the pillar '{rule['pillar_name']}'. "
-            f"Campaign support description: '{campaign_desc or rule['pillar_name']}'.{note_part} "
+            f"Write a respectful NGO donation thank-you email of three short paragraphs. {style} "
+            f"The donor contributed {formatted_amount} under the pillar '{pillar_name}'. "
+            f"Campaign support description: '{campaign_desc or pillar_name}'.{note_part} "
             f"Acknowledge both the specific campaign support description and the donor's personal note (if provided) naturally. "
             f"Return valid JSON only with keys 'subject' and 'body'."
         )

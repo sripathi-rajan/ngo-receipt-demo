@@ -48,16 +48,52 @@ PILLAR_TITLES = [
 results = []
 
 
-def expected_email(code, campaign, donor="Pathi"):
-    if code == "GC":
-        subject = f"Your contribution: {campaign[:60]}"
-        body = f"Namaskaram {donor}, your generous contribution of INR 1 towards {campaign} is deeply appreciated."
-        return subject, body
-    name = PILLAR_NAMES[code]
+DEFAULT_CLOSING = "May the grace of the Divine bless you and your family with health, prosperity and peace."
+SIGN_OFF = "With pranams,\nNGO Receipts Team"
+
+PILLAR_THANKS = {
+    "YS": "We offer our heartfelt dhanyavaadah for your generous contribution of {amount} towards Yagna Support. Your offering sustains the sacred Vaidika Yagnas performed for the welfare of all beings and the harmony of the world.",
+    "G": "We offer our heartfelt dhanyavaadah for your generous contribution of {amount} towards Goshalai Support. Your offering provides loving care, nourishment and protection to the cows of our Goshala, a karma deeply revered in our Dharma as Gau Seva.",
+    "GS": "We offer our heartfelt dhanyavaadah for your generous contribution of {amount} towards Gnanam Series Classes Vedic. Your offering nurtures the study and teaching of our sacred Vedic Slokhams, guiding the younger generation in our timeless Vaidika heritage.",
+    "ES": "We offer our heartfelt dhanyavaadah for your generous contribution of {amount} towards Education Support. Your offering helps provide school and college education to deserving students, nurturing knowledge, discipline and character.",
+    "HC": "We offer our heartfelt dhanyavaadah for your generous contribution of {amount} towards Health Care. Your offering supports medical care and health initiatives for the deserving, following the noble dharma of service to the ailing.",
+    "VS": "We offer our heartfelt dhanyavaadah for your generous contribution of {amount} towards Vedapatashala Support. Your offering sustains the ancient Gurukula tradition of our Vedapatashala, preserving the recitation and study of the Vedas for generations to come.",
+    "MS": "We offer our heartfelt dhanyavaadah for your generous contribution of {amount} towards Marriage Support. Your offering helps deserving families conduct traditional Vaidika weddings in accordance with our sacred customs.",
+    "DW": "We offer our heartfelt dhanyavaadah for your generous contribution of {amount} towards Destitute Women Empowerment. Your offering provides shelter, education, healthcare and skill training to women in need, upholding their dignity and self-reliance.",
+    "LR": "We offer our heartfelt dhanyavaadah for your generous contribution of {amount} towards Last Rites Support. Your offering supports the performance of the last rites and Emakriyae for the departed, a sacred Pitru Karyam ordained by our tradition.",
+    "DU": "We offer our heartfelt dhanyavaadah for your generous contribution of {amount} towards Dharma Samashti Upanayanam. Your offering helps perform the sacred Upanayanam Samskara for young boys, initiating them into Vaidika learning and Dharma.",
+}
+
+PILLAR_CLOSINGS = {
+    "YS": "May the blessings of the Yagna Devatas and the grace of the Divine be with you and your family.",
+    "GS": "May the grace of the Divine and the blessings of the Guru parampara be with you and your family.",
+    "VS": "May the grace of the Divine and the blessings of the Veda Mata be with you and your family.",
+    "LR": "May the grace of the Divine bless the departed soul with peace and your family with strength and prosperity.",
+}
+
+
+def expected_gc_body(donor="Pathi", campaign="General Corpus", amount="INR 1"):
     return (
-        f"Thank you for supporting {name}",
-        f"Namaskaram {donor}, thank you for your donation of INR 1 towards {name}.\n\nCampaign / Purpose: {campaign}",
+        f"Namaskaram {donor},\n\n"
+        f"We offer our heartfelt dhanyavaadah for your generous contribution of {amount} towards {campaign}. "
+        "Your offering is received with reverence and will be devoted wholeheartedly to the sacred purpose you have chosen.\n\n"
+        f"{DEFAULT_CLOSING}\n\n{SIGN_OFF}"
     )
+
+
+def expected_email(code, campaign, donor="Pathi", amount="INR 1"):
+    if code == "GC":
+        subject = f"Dhanyavaadah for your generous contribution: {campaign[:60]}"
+        return subject, expected_gc_body(donor, campaign, amount)
+    name = PILLAR_NAMES[code]
+    subject = f"Dhanyavaadah for your contribution towards {name}"
+    body = (
+        f"Namaskaram {donor},\n\n"
+        f"{PILLAR_THANKS[code].format(amount=amount)}\n\n"
+        f"Campaign / Purpose: {campaign}\n\n"
+        f"{PILLAR_CLOSINGS.get(code, DEFAULT_CLOSING)}\n\n{SIGN_OFF}"
+    )
+    return subject, body
 
 
 def verify(label, checks, detail=""):
@@ -222,9 +258,9 @@ def run_gc_behaviour():
         verify("GC with no description anywhere uses template fallback", [
             ("pillar_code", res["pillar_code"], "GC"),
             ("campaign", res["campaign"], "General Corpus"),
-            ("email subject", email["subject"], "Thank you for your donation"),
-            ("email body", email["body"], "Namaskaram Devotee, thank you for your generous donation of INR 1 towards our General Corpus."),
-        ], "expected -> GC template fallback with donor 'Devotee'")
+            ("email subject", email["subject"], "Dhanyavaadah for your generous contribution"),
+            ("email body", email["body"], expected_gc_body("Devotee", "our General Corpus")),
+        ], "expected -> GC template fallback with donor 'Devotee' and campaign 'our General Corpus'")
 
 
 def run_trace():
@@ -269,18 +305,33 @@ def run_extras():
         status, res = sb.pay("pay_extra_note", "VS25 Vedapatashala", notes={"full_name": "Pathi", "donor_note": "For my guru"})
         email = sb.emails[-1]
         pdf = sb.pdfs[-1]
-        expected_body = "Namaskaram Pathi, thank you for your donation of INR 1 towards Vedapatashala Support.\n\nCampaign / Purpose: Vedapatashala\nYour Note: For my guru"
+        expected_body = (
+            "Namaskaram Pathi,\n\n"
+            + PILLAR_THANKS["VS"].format(amount="INR 1")
+            + "\n\nCampaign / Purpose: Vedapatashala\nYour Note: For my guru\n\n"
+            + PILLAR_CLOSINGS["VS"]
+            + "\n\n"
+            + SIGN_OFF
+        )
         verify("donor note carried to email and PDF", [
             ("pillar_code", res["pillar_code"], "VS"),
             ("email body", email["body"], expected_body),
             ("pdf donor_note", pdf.get("donor_note"), "For my guru"),
-        ], "expected -> VS, body ends with 'Your Note: For my guru', PDF has Donor Note")
+        ], "expected -> VS, body carries 'Campaign / Purpose: Vedapatashala' then 'Your Note: For my guru', PDF has Donor Note")
 
         status, res = sb.pay("pay_extra_noname", "GS-25 Vedic class", notes={})
         email = sb.emails[-1]
+        expected_body = (
+            "Namaskaram Devotee,\n\n"
+            + PILLAR_THANKS["GS"].format(amount="INR 1")
+            + "\n\nCampaign / Purpose: Vedic class\n\n"
+            + PILLAR_CLOSINGS["GS"]
+            + "\n\n"
+            + SIGN_OFF
+        )
         verify("missing donor name falls back to 'Devotee'", [
             ("pillar_code", res["pillar_code"], "GS"),
-            ("email body", email["body"], "Namaskaram Devotee, thank you for your donation of INR 1 towards Gnanam Series Classes Vedic.\n\nCampaign / Purpose: Vedic class"),
+            ("email body", email["body"], expected_body),
         ], "expected -> GS email starts 'Namaskaram Devotee,'")
 
         before_emails, before_stamps, before_pdfs = len(sb.emails), len(sb.stamps), len(sb.pdfs)
