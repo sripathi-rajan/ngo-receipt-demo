@@ -65,7 +65,8 @@ def resolve_pillar(rules: dict, explicit_code: str = "", raw_description: str = 
             code = match.group(1).upper()
         clean_description = re.sub(r"\[[A-Za-z0-9_-]+\]", "", clean_description).strip(" -:|")
 
-    rule = rules.get(code) or rules.get("GC") or {
+    base_code = code.split("-")[0] if "-" in code else code
+    rule = rules.get(code) or rules.get(base_code) or rules.get("GC") or {
         "pillar_code": "GC",
         "pillar_name": "General Corpus",
         "email_subject": "Thank you for your donation",
