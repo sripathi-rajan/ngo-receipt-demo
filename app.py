@@ -57,16 +57,15 @@ def release_payment(payment_id: str):
         conn.execute("DELETE FROM payments WHERE id = ?", (payment_id,))
 
 
-def set_payment_notes(payment_id: str, existing_notes, new_notes: dict) -> bool:
+def _razorpay_patch(path: str, payload: dict, timeout: int = 10) -> dict:
     key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
     key_secret = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
-    if not (key_id and key_secret and payment_id):
-        return False
-    merged = {**(existing_notes if isinstance(existing_notes, dict) else {}), **new_notes}
+    if not (key_id and key_secret):
+        return {"error": {"description": "keys missing"}}
     auth = base64.b64encode(f"{key_id}:{key_secret}".encode("utf-8")).decode("ascii")
     req = urllib.request.Request(
-        f"https://api.razorpay.com/v1/payments/{payment_id}",
-        data=json.dumps({"notes": merged}).encode("utf-8"),
+        f"https://api.razorpay.com/v1/{path}",
+        data=json.dumps(payload).encode("utf-8"),
         headers={
             "content-type": "application/json",
             "authorization": f"Basic {auth}",
@@ -75,10 +74,23 @@ def set_payment_notes(payment_id: str, existing_notes, new_notes: dict) -> bool:
         method="PATCH",
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return resp.status == 200
-    except Exception:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            return json.loads(exc.read().decode("utf-8"))
+        except Exception:
+            return {"error": {"description": f"HTTP {exc.code}"}}
+    except Exception as exc:
+        return {"error": {"description": str(exc)}}
+
+
+def set_payment_notes(payment_id: str, existing_notes, new_notes: dict) -> bool:
+    if not (os.getenv("RAZORPAY_KEY_ID", "").strip() and os.getenv("RAZORPAY_KEY_SECRET", "").strip() and payment_id):
         return False
+    merged = {**(existing_notes if isinstance(existing_notes, dict) else {}), **new_notes}
+    obj = _razorpay_patch(f"payments/{payment_id}", {"notes": merged})
+    return isinstance(obj, dict) and obj.get("id") == payment_id and "error" not in obj
 
 
 def _razorpay_get(path: str) -> dict:
@@ -835,6 +847,37 @@ def debug_events():
     return jsonify({"events": events})
 
 
+@app.get("/debug/stamp/<payment_id>")
+def debug_stamp(payment_id):
+    secret = os.getenv("RAZORPAY_WEBHOOK_SECRET", "")
+    if secret and request.args.get("secret", "") != secret:
+        return jsonify({"error": "forbidden"}), 403
+    payment = _razorpay_get(f"payments/{payment_id}")
+    if not (isinstance(payment, dict) and payment and "error" not in payment):
+        return jsonify({"payment_found": False})
+    existing = payment.get("notes") if isinstance(payment.get("notes"), dict) else {}
+    page_title, page_desc = trace_payment_page(payment_id, payment.get("order_id") or "", payment)
+    rules = load_rules()
+    candidate = _code_from_text(page_title, rules) or _code_from_text(page_desc, rules)
+    rule, _ = resolve_pillar(rules, candidate, page_desc or page_title)
+    code = rule.get("pillar_code") or "GC"
+    receipt_no = f"NGO-{datetime.now(timezone.utc).year}-{payment_id[-10:]}"
+    obj = _razorpay_patch(
+        f"payments/{payment_id}",
+        {"notes": {**existing, "pillar_code": code, "receipt_no": receipt_no}},
+    )
+    ok = isinstance(obj, dict) and obj.get("id") == payment_id and "error" not in obj
+    out = {
+        "payment_found": True,
+        "page_title": page_title,
+        "pillar_code": code,
+        "receipt_no": receipt_no,
+        "stamp_ok": ok,
+    }
+    out["notes_after" if ok else "patch_response"] = obj.get("notes") if ok else obj
+    return jsonify(out)
+
+
 @app.post("/webhook/razorpay")
 def razorpay_webhook():
     raw_body = request.get_data()
@@ -901,8 +944,9 @@ def razorpay_webhook():
     )
     if result.get("status") == "processed":
         stamp = {"pillar_code": result["pillar_code"], "receipt_no": result["receipt_no"]}
-        if notes.get("pillar_code") != stamp["pillar_code"] or notes.get("receipt_no") != stamp["receipt_no"]:
-            set_payment_notes(payment_id, notes, stamp)
+        existing = remote_notes if isinstance(remote_notes, dict) else notes
+        if existing.get("pillar_code") != stamp["pillar_code"] or existing.get("receipt_no") != stamp["receipt_no"]:
+            set_payment_notes(payment_id, existing, stamp)
     return jsonify(result), 200
 
 

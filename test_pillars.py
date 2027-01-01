@@ -570,6 +570,7 @@ def run_csv_and_patch():
         status = 200
         def __enter__(self): return self
         def __exit__(self, *a): return False
+        def read(self): return json.dumps({"id": "pay_x", "notes": {"donor_note": "keep me", "pillar_code": "GS"}}).encode("utf-8")
 
     orig_urlopen = urllib.request.urlopen
     def fake_urlopen(req, timeout=None):
@@ -652,6 +653,41 @@ def run_debug():
             ("links_by_payment_id tried", "links_by_payment_id" in res, True),
             ("links_by_date tried", "links_by_date" in res, True),
         ], "expected -> pay_ probe includes payment + filtered link listings")
+
+        def fake_get_stamp(path):
+            if path == "payments/pay_dbg_1":
+                return {"id": "pay_dbg_1", "description": None, "notes": {"email": "a@b.c"}, "order_id": "order_x"}
+            if path == "orders/order_x":
+                return {"id": "order_x"}
+            if path == "payment_pages?count=100":
+                return {"items": [{"id": "pl_UJ6LM92atnLqUp", "title": "GS-25 Gnaynam Series Class",
+                                   "description": "Support the veda classes by your contribution"}]}
+            if path == "payment_pages/pl_UJ6LM92atnLqUp/payments":
+                return {"id": "pl_UJ6LM92atnLqUp", "title": "GS-25 Gnaynam Series Class",
+                        "description": "Support the veda classes by your contribution",
+                        "payments": [{"payment_id": "pay_dbg_1"}]}
+            return {}
+        appmod._razorpay_get = fake_get_stamp
+        patched = {}
+        orig_patch = appmod._razorpay_patch
+        def fake_patch(path, payload, timeout=10):
+            patched["path"] = path
+            patched["payload"] = payload
+            return {"id": "pay_dbg_1", "notes": payload["notes"]}
+        appmod._razorpay_patch = fake_patch
+        try:
+            r = sb.client.get("/debug/stamp/pay_dbg_1")
+        finally:
+            appmod._razorpay_patch = orig_patch
+        res = r.get_json() or {}
+        notes_sent = (patched.get("payload") or {}).get("notes") or {}
+        verify("debug/stamp traces page, stamps pillar_code + receipt_no", [
+            ("http status", r.status_code, 200),
+            ("stamp_ok", res.get("stamp_ok"), True),
+            ("pillar_code", res.get("pillar_code"), "GS"),
+            ("existing note kept", notes_sent.get("email"), "a@b.c"),
+            ("receipt_no set", bool(notes_sent.get("receipt_no")), True),
+        ], "expected -> PATCH merges GS stamp into notes")
 
 
 def main():
