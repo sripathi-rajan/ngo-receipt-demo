@@ -145,6 +145,27 @@ def _description_from_obj(obj) -> str:
     return ""
 
 
+def _find_link_by_payment(payment_id: str, pages: int = 3) -> dict:
+    skip = 0
+    for _ in range(pages):
+        listing = _razorpay_get(f"payment_links?count=100&skip={skip}")
+        if not isinstance(listing, dict) or "error" in listing:
+            return {}
+        items = listing.get("items")
+        if not isinstance(items, list) or not items:
+            return {}
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            for pay in item.get("payments") or []:
+                if isinstance(pay, dict) and payment_id in (pay.get("payment_id"), pay.get("id")):
+                    return item
+        if len(items) < 100:
+            return {}
+        skip += 100
+    return {}
+
+
 def trace_payment_page(payment_id: str, order_id: str, payment: dict = None, link_entity: dict = None) -> tuple:
     page_title, page_desc = _page_title_and_desc(link_entity)
     if payment is None:
@@ -177,6 +198,12 @@ def trace_payment_page(payment_id: str, order_id: str, payment: dict = None, lin
                             page_title = page_title or t
                             page_desc = page_desc or d
                             break
+    if not (page_title and page_desc) and payment_id:
+        link_obj = _find_link_by_payment(payment_id)
+        if isinstance(link_obj, dict) and link_obj:
+            t, d = _page_title_and_desc(link_obj)
+            page_title = page_title or t
+            page_desc = page_desc or d
     return page_title, (page_desc or desc)
 
 
@@ -595,6 +622,47 @@ def debug_payment(payment_id):
             info["link_description"] = d
             break
     info["links_tried"] = tried
+    probe_results = []
+    for p in probes:
+        for path in (f"payment_links/{p}", f"payment_links/{p}/payments"):
+            obj = _razorpay_get(path)
+            ok = isinstance(obj, dict) and bool(obj) and "error" not in obj
+            entry = {"path": path, "found": ok}
+            if not ok:
+                err = obj.get("error") if isinstance(obj, dict) else None
+                entry["error"] = (err or {}).get("description") if isinstance(err, dict) else ""
+            elif path.endswith("/payments"):
+                items = obj.get("items") if isinstance(obj, dict) else None
+                entry["payment_ids"] = [
+                    i.get("payment_id") or i.get("id") for i in (items or []) if isinstance(i, dict)
+                ]
+            else:
+                entry["keys"] = sorted(obj.keys())
+                entry["title"] = obj.get("title")
+                entry["description"] = _valid_text(obj.get("description"))
+            probe_results.append(entry)
+    if probes:
+        listing = _razorpay_get("payment_links?count=100")
+        ok = isinstance(listing, dict) and listing and "error" not in listing
+        items = listing.get("items") if ok else None
+        err = listing.get("error") if isinstance(listing, dict) else None
+        info["payment_links_list"] = {
+            "found": bool(ok),
+            "error": (err or {}).get("description") if isinstance(err, dict) else "",
+            "count": len(items or []),
+            "items": [
+                {
+                    "id": it.get("id"),
+                    "title": it.get("title"),
+                    "desc": _valid_text(it.get("description"))[:80],
+                    "payments": [
+                        pp.get("payment_id") for pp in (it.get("payments") or []) if isinstance(pp, dict)
+                    ],
+                }
+                for it in (items or []) if isinstance(it, dict)
+            ],
+        }
+    info["probes"] = probe_results
     page_title, page_desc = trace_payment_page(payment_id, "", payment)
     info["trace_page_title"] = page_title
     info["trace_page_desc"] = page_desc

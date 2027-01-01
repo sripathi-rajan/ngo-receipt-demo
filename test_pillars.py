@@ -301,6 +301,31 @@ def run_trace():
             ("email subject", email["subject"], subj),
         ], f"expected -> GC / campaign 'Goshala B - Cow shelter repair' / subject '{subj}'")
 
+        quill_list_desc = json.dumps({
+            "value": [{"insert": "Support the veda classes by your contribution\n"}],
+            "metaText": "Support the veda classes by your contribution. ",
+        })
+        def fake_get_list(path):
+            if path == "payments/pay_trace_list":
+                return {"id": "pay_trace_list", "description": None, "notes": {}}
+            if path == "payment_links?count=100&skip=0":
+                return {"items": [
+                    {"id": "pl_other", "title": "Other page", "description": "x", "payments": [{"payment_id": "pay_other"}]},
+                    {"id": "pl_UJ6LM92atnLqUp", "title": "GS-25 Gnaynam Series Class",
+                     "description": quill_list_desc, "payments": [{"payment_id": "pay_trace_list"}]},
+                ]}
+            return {}
+        appmod._razorpay_get = fake_get_list
+        status, res = sb.pay("pay_trace_list", "", notes={})
+        subj, _ = expected_email("GS", "Support the veda classes by your contribution", donor="Devotee")
+        email = sb.emails[-1]
+        verify("trace: payment -> payment_links list search -> page title+desc -> GS", [
+            ("pillar_code", res["pillar_code"], "GS"),
+            ("pillar", res["pillar"], PILLAR_NAMES["GS"]),
+            ("campaign", res["campaign"], "Support the veda classes by your contribution"),
+            ("email subject", email["subject"], subj),
+        ], f"expected -> GS / '{PILLAR_NAMES['GS']}' / subject '{subj}'")
+
         quill_desc = json.dumps({
             "value": [{"insert": "Support the veda classes by your contribution\n"}],
             "metaText": "Support the veda classes by your contribution. ",
