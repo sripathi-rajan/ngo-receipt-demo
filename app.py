@@ -65,6 +65,12 @@ def resolve_pillar(rules: dict, explicit_code: str = "", raw_description: str = 
             code = match.group(1).upper()
         clean_description = re.sub(r"\[[A-Za-z0-9_-]+\]", "", clean_description).strip(" -:|")
 
+    if not code and clean_description:
+        prefix = re.match(r"^([A-Za-z]{1,4})(?:[-_][A-Za-z0-9]+)?(?=\s|$|[:|,])", clean_description)
+        if prefix and (prefix.group(0).upper() in rules or prefix.group(1).upper() in rules):
+            code = prefix.group(0).upper()
+            clean_description = clean_description[len(prefix.group(0)):].strip(" -:|")
+
     base_code = re.split(r"[-_]", code)[0] if code else ""
 
     rule = rules.get(code) or rules.get(base_code) or rules.get("GC") or {
@@ -141,7 +147,9 @@ def send_email(
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=20) as resp:
-            resp.read()
+            reply = resp.read().decode("utf-8", "ignore").strip()
+        if reply.lower() != "ok":
+            raise RuntimeError(f"GAS mail relay rejected request: {reply[:200]}")
         return
 
     msg = EmailMessage()
