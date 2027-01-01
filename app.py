@@ -25,6 +25,22 @@ DB_PATH = Path("processed.db")
 def init_db():
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS payments (id TEXT PRIMARY KEY, created_at TEXT)")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS webhook_events ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, received_at TEXT, event TEXT, payment_id TEXT, payload TEXT)"
+        )
+
+
+def record_event(event: str, payment_id: str, data: dict):
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "INSERT INTO webhook_events (received_at, event, payment_id, payload) VALUES (?, ?, ?, ?)",
+            (datetime.now(timezone.utc).isoformat(), event, payment_id, json.dumps(data)),
+        )
+        conn.execute(
+            "DELETE FROM webhook_events WHERE id NOT IN "
+            "(SELECT id FROM webhook_events ORDER BY id DESC LIMIT 20)"
+        )
 
 
 def claim_payment(payment_id: str) -> bool:
@@ -678,6 +694,103 @@ def debug_payment(payment_id):
     return jsonify(info)
 
 
+def _probe_summary(obj) -> dict:
+    ok = isinstance(obj, dict) and bool(obj) and "error" not in obj
+    entry = {"found": ok}
+    if not ok:
+        err = obj.get("error") if isinstance(obj, dict) else None
+        entry["error"] = (err or {}).get("description") if isinstance(err, dict) else "empty response"
+        return entry
+    entry["keys"] = sorted(obj.keys())
+    t, d = _page_title_and_desc(obj)
+    if t:
+        entry["title"] = t
+    if d:
+        entry["description"] = d
+    items = obj.get("items")
+    if isinstance(items, list):
+        entry["item_count"] = len(items)
+        entry["items"] = [
+            {
+                "id": it.get("id"),
+                "payment_id": it.get("payment_id"),
+                "type": it.get("type"),
+                "title": it.get("title"),
+                "desc": _valid_text(it.get("description"))[:80],
+                "payments": [
+                    pp.get("payment_id") or pp.get("id")
+                    for pp in (it.get("payments") or [])
+                    if isinstance(pp, dict)
+                ],
+            }
+            for it in items if isinstance(it, dict)
+        ][:20]
+    return entry
+
+
+@app.get("/debug/probe/<target>")
+def debug_probe(target):
+    secret = os.getenv("RAZORPAY_WEBHOOK_SECRET", "")
+    if secret and request.args.get("secret", "") != secret:
+        return jsonify({"error": "forbidden"}), 403
+    key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
+    results = {}
+
+    def run(label, path):
+        results[label] = _probe_summary(_razorpay_get(path))
+
+    run("payment_link", f"payment_links/{target}")
+    run("payment_link_payments", f"payment_links/{target}/payments")
+    run("payment_page", f"payment_pages/{target}")
+    if target.startswith("pay_"):
+        payment = _razorpay_get(f"payments/{target}")
+        if isinstance(payment, dict) and payment and "error" not in payment:
+            results["payment"] = {
+                "found": True,
+                "created_at": payment.get("created_at"),
+                "description": payment.get("description"),
+                "notes": payment.get("notes"),
+                "order_id": payment.get("order_id"),
+            }
+            created = payment.get("created_at")
+            now = int(datetime.now(timezone.utc).timestamp())
+            frm = int(created) - 86400 if isinstance(created, (int, float)) else now - 7 * 86400
+            run("links_by_payment_id", f"payment_links?payment_id={target}")
+            run("links_by_date", f"payment_links?from={frm}&to={now}&count=100")
+        else:
+            results["payment"] = {"found": False}
+    return jsonify({
+        "target": target,
+        "key_mode": "test" if key_id.startswith("rzp_test_") else ("live" if key_id.startswith("rzp_live_") else ""),
+        "results": results,
+    })
+
+
+@app.get("/debug/events")
+def debug_events():
+    secret = os.getenv("RAZORPAY_WEBHOOK_SECRET", "")
+    if secret and request.args.get("secret", "") != secret:
+        return jsonify({"error": "forbidden"}), 403
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT received_at, event, payment_id, payload FROM webhook_events ORDER BY id DESC LIMIT 10"
+        ).fetchall()
+    events = []
+    for row in rows:
+        try:
+            payload = json.loads(row["payload"])
+        except Exception:
+            payload = {}
+        events.append({
+            "received_at": row["received_at"],
+            "event": row["event"],
+            "payment_id": row["payment_id"],
+            "payload": payload,
+        })
+    return jsonify({"events": events})
+
+
 @app.post("/webhook/razorpay")
 def razorpay_webhook():
     raw_body = request.get_data()
@@ -697,6 +810,7 @@ def razorpay_webhook():
     entity = ((payload.get("payment") or {}).get("entity")) or {}
     link_entity = ((payload.get("payment_link") or {}).get("entity")) or {}
     payment_id = entity.get("id", "")
+    record_event(data.get("event", ""), payment_id or str(link_entity.get("id") or ""), data)
     if not payment_id:
         return jsonify({"status": "ignored"})
 

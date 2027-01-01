@@ -572,6 +572,58 @@ def run_csv_and_patch():
     ], "expected -> False (no-op without RAZORPAY_KEY_ID/SECRET)")
 
 
+def run_debug():
+    print("\n=== 7. Debug endpoints: webhook event log + probe ===")
+    with Sandbox() as sb:
+        sb.pay("pay_dbg_1", "GS-25 Vedic class", notes={"full_name": "Pathi"})
+        r = sb.client.get("/debug/events")
+        data = r.get_json() or {}
+        events = data.get("events") or []
+        first = events[0] if events else {}
+        payload = first.get("payload") or {}
+        entity = (((payload.get("payload") or {}).get("payment") or {}).get("entity")) or {}
+        verify("debug/events returns recorded webhook payloads", [
+            ("http status", r.status_code, 200),
+            ("latest event", first.get("event"), "payment.captured"),
+            ("latest payment_id", first.get("payment_id"), "pay_dbg_1"),
+            ("payload entity id", entity.get("id"), "pay_dbg_1"),
+        ], "expected -> recent payment.captured event with full payload")
+
+        def fake_get(path):
+            if path == "payments/pay_dbg_1":
+                return {"id": "pay_dbg_1", "created_at": 1798823920, "description": None, "notes": {}}
+            if path == "payment_links/pl_UJ6LM92atnLqUp":
+                return {
+                    "id": "pl_UJ6LM92atnLqUp",
+                    "title": "GS-25 Gnaynam Series Class",
+                    "description": "Support the veda classes by your contribution",
+                }
+            if path == "payment_links/pl_UJ6LM92atnLqUp/payments":
+                return {"items": [{"payment_id": "pay_dbg_1"}]}
+            return {"error": {"description": "not found"}}
+        appmod._razorpay_get = fake_get
+        r = sb.client.get("/debug/probe/pl_UJ6LM92atnLqUp")
+        res = (r.get_json() or {}).get("results") or {}
+        link = res.get("payment_link") or {}
+        pl_pays = res.get("payment_link_payments") or {}
+        verify("debug/probe summarizes payment_link + its payments", [
+            ("http status", r.status_code, 200),
+            ("payment_link found", link.get("found"), True),
+            ("payment_link title", link.get("title"), "GS-25 Gnaynam Series Class"),
+            ("payment_link_payments found", pl_pays.get("found"), True),
+            ("payment_link_payments first", (pl_pays.get("items") or [{}])[0].get("payment_id"), "pay_dbg_1"),
+        ], "expected -> probe finds page title and payment under it")
+
+        r = sb.client.get("/debug/probe/pay_dbg_1")
+        res = (r.get_json() or {}).get("results") or {}
+        verify("debug/probe with payment id tries payment-link filters", [
+            ("http status", r.status_code, 200),
+            ("payment found", (res.get("payment") or {}).get("found"), True),
+            ("links_by_payment_id tried", "links_by_payment_id" in res, True),
+            ("links_by_date tried", "links_by_date" in res, True),
+        ], "expected -> pay_ probe includes payment + filtered link listings")
+
+
 def main():
     run_pillar_table()
     run_code_variants()
@@ -579,6 +631,7 @@ def main():
     run_trace()
     run_extras()
     run_csv_and_patch()
+    run_debug()
     passed = sum(1 for r in results if r)
     failed = len(results) - passed
     print("\n" + "=" * 64)
