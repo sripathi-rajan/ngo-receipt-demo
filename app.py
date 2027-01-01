@@ -182,6 +182,36 @@ def _find_link_by_payment(payment_id: str, pages: int = 3) -> dict:
     return {}
 
 
+def _page_payment_ids(page_obj) -> list:
+    pays = page_obj.get("payments") if isinstance(page_obj, dict) else None
+    ids = []
+    for pp in pays if isinstance(pays, list) else []:
+        if isinstance(pp, dict):
+            pid = pp.get("payment_id") or pp.get("id")
+            if pid:
+                ids.append(str(pid))
+        elif isinstance(pp, str):
+            ids.append(pp)
+    return ids
+
+
+def _find_page_by_payment(payment_id: str, max_pages: int = 25) -> dict:
+    listing = _razorpay_get("payment_pages?count=100")
+    items = listing.get("items") if isinstance(listing, dict) else None
+    if not isinstance(items, list):
+        return {}
+    for page in items[:max_pages]:
+        if not isinstance(page, dict) or not page.get("id"):
+            continue
+        if payment_id in _page_payment_ids(page):
+            return page
+        page_id = str(page["id"])
+        detail = _razorpay_get(f"payment_pages/{page_id}/payments")
+        if isinstance(detail, dict) and payment_id in _page_payment_ids(detail):
+            return detail
+    return {}
+
+
 def trace_payment_page(payment_id: str, order_id: str, payment: dict = None, link_entity: dict = None) -> tuple:
     page_title, page_desc = _page_title_and_desc(link_entity)
     if payment is None:
@@ -214,6 +244,12 @@ def trace_payment_page(payment_id: str, order_id: str, payment: dict = None, lin
                             page_title = page_title or t
                             page_desc = page_desc or d
                             break
+    if not (page_title and page_desc) and payment_id:
+        page_obj = _find_page_by_payment(payment_id)
+        if isinstance(page_obj, dict) and page_obj:
+            t, d = _page_title_and_desc(page_obj)
+            page_title = page_title or t
+            page_desc = page_desc or d
     if not (page_title and page_desc) and payment_id:
         link_obj = _find_link_by_payment(payment_id)
         if isinstance(link_obj, dict) and link_obj:
@@ -724,6 +760,11 @@ def _probe_summary(obj) -> dict:
                 ],
             }
             for it in items if isinstance(it, dict)
+        ][:20]
+    if isinstance(obj.get("payments"), list):
+        entry["payments"] = [
+            pp.get("payment_id") or pp.get("id") if isinstance(pp, dict) else pp
+            for pp in obj["payments"]
         ][:20]
     return entry
 

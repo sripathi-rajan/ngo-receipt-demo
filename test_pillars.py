@@ -326,6 +326,36 @@ def run_trace():
             ("email subject", email["subject"], subj),
         ], f"expected -> GS / '{PILLAR_NAMES['GS']}' / subject '{subj}'")
 
+        def fake_get_page(path):
+            if path == "payments/pay_trace_page":
+                return {"id": "pay_trace_page", "description": None, "notes": {}}
+            if path == "payment_pages?count=100":
+                return {"entity": "collection", "count": 2, "items": [
+                    {"id": "pl_other_page", "title": "Sri Perumal Temple Kainkaryam",
+                     "description": "Om Namo Narayanaya", "type": "payment"},
+                    {"id": "pl_UJ6LM92atnLqUp", "title": "GS-25 Gnaynam Series Class",
+                     "description": "Support the veda classes by your contribution", "type": "payment"},
+                ]}
+            if path == "payment_pages/pl_other_page/payments":
+                return {"id": "pl_other_page", "title": "Sri Perumal Temple Kainkaryam",
+                        "description": "Om Namo Narayanaya",
+                        "payments": [{"payment_id": "pay_someone_else"}]}
+            if path == "payment_pages/pl_UJ6LM92atnLqUp/payments":
+                return {"id": "pl_UJ6LM92atnLqUp", "title": "GS-25 Gnaynam Series Class",
+                        "description": "Support the veda classes by your contribution",
+                        "payments": [{"payment_id": "pay_trace_page"}]}
+            return {}
+        appmod._razorpay_get = fake_get_page
+        status, res = sb.pay("pay_trace_page", "", notes={})
+        subj, _ = expected_email("GS", "Support the veda classes by your contribution", donor="Devotee")
+        email = sb.emails[-1]
+        verify("trace: payment -> payment_pages list + page payments -> page title+desc -> GS", [
+            ("pillar_code", res["pillar_code"], "GS"),
+            ("pillar", res["pillar"], PILLAR_NAMES["GS"]),
+            ("campaign", res["campaign"], "Support the veda classes by your contribution"),
+            ("email subject", email["subject"], subj),
+        ], f"expected -> GS / '{PILLAR_NAMES['GS']}' / subject '{subj}'")
+
         quill_desc = json.dumps({
             "value": [{"insert": "Support the veda classes by your contribution\n"}],
             "metaText": "Support the veda classes by your contribution. ",
