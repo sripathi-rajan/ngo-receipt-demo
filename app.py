@@ -641,27 +641,36 @@ def debug_payment(payment_id):
                 entry["title"] = obj.get("title")
                 entry["description"] = _valid_text(obj.get("description"))
             probe_results.append(entry)
-    if probes:
-        listing = _razorpay_get("payment_links?count=100")
-        ok = isinstance(listing, dict) and listing and "error" not in listing
-        items = listing.get("items") if ok else None
-        err = listing.get("error") if isinstance(listing, dict) else None
-        info["payment_links_list"] = {
-            "found": bool(ok),
-            "error": (err or {}).get("description") if isinstance(err, dict) else "",
-            "count": len(items or []),
-            "items": [
-                {
-                    "id": it.get("id"),
-                    "title": it.get("title"),
-                    "desc": _valid_text(it.get("description"))[:80],
-                    "payments": [
-                        pp.get("payment_id") for pp in (it.get("payments") or []) if isinstance(pp, dict)
-                    ],
-                }
-                for it in (items or []) if isinstance(it, dict)
-            ],
-        }
+    listing = _razorpay_get("payment_links?count=100")
+    ok = isinstance(listing, dict) and listing and "error" not in listing
+    items = listing.get("items") if ok else None
+    err = listing.get("error") if isinstance(listing, dict) else None
+    list_items = []
+    for it in (items or []):
+        if not isinstance(it, dict):
+            continue
+        pays = it.get("payments")
+        pay_ids = [
+            pp.get("payment_id") or pp.get("id") for pp in (pays or []) if isinstance(pp, dict)
+        ]
+        list_items.append({
+            "id": it.get("id"),
+            "type": it.get("type"),
+            "title": it.get("title"),
+            "desc": _valid_text(it.get("description"))[:80],
+            "payments": pay_ids,
+            "payments_field": pays is not None,
+            "match": payment_id in pay_ids,
+        })
+    sample_keys = sorted(items[0].keys()) if items and isinstance(items[0], dict) else []
+    info["payment_links_list"] = {
+        "found": bool(ok),
+        "error": (err or {}).get("description") if isinstance(err, dict) else "",
+        "count": len(items or []),
+        "item_keys": sample_keys,
+        "matched": [i["id"] for i in list_items if i["match"]],
+        "items": list_items,
+    }
     info["probes"] = probe_results
     page_title, page_desc = trace_payment_page(payment_id, "", payment)
     info["trace_page_title"] = page_title
