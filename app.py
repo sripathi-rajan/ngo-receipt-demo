@@ -17,14 +17,36 @@ import stripe
 from flask import Flask, jsonify, request
 from fpdf import FPDF
 
+# ------------------------------------------------------------------ config ---
+
 app = Flask(__name__)
 RECEIPT_DIR = Path("receipts")
 RECEIPT_DIR.mkdir(exist_ok=True)
 DB_PATH = Path("processed.db")
+API_BASE = "https://api.razorpay.com/v1"
 # Razorpay attaches a captured payment to its Payment Page's payments[] a few
 # seconds after the webhook fires; poll briefly before falling back to GC.
 PAGE_TRACE_WAIT = float(os.getenv("PAGE_TRACE_WAIT_SECONDS", "40"))
 PAGE_TRACE_DELAY = float(os.getenv("PAGE_TRACE_DELAY_SECONDS", "2"))
+
+
+def _razorpay_keys() -> tuple:
+    return (
+        os.getenv("RAZORPAY_KEY_ID", "").strip(),
+        os.getenv("RAZORPAY_KEY_SECRET", "").strip(),
+    )
+
+
+def _key_mode() -> str:
+    key_id, _ = _razorpay_keys()
+    if key_id.startswith("rzp_test_"):
+        return "test"
+    if key_id.startswith("rzp_live_"):
+        return "live"
+    return ""
+
+
+# ----------------------------------------------------------------- storage ---
 
 
 def init_db():
@@ -62,63 +84,55 @@ def release_payment(payment_id: str):
         conn.execute("DELETE FROM payments WHERE id = ?", (payment_id,))
 
 
-def _razorpay_patch(path: str, payload: dict, timeout: int = 10) -> dict:
-    key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
-    key_secret = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
+# ----------------------------------------------------------- razorpay api ---
+
+
+def _razorpay_call(method: str, path: str, payload: dict = None, timeout: int = 8):
+    """Returns (response_dict | None, network_failure, error_description)."""
+    key_id, key_secret = _razorpay_keys()
     if not (key_id and key_secret):
-        return {"error": {"description": "keys missing"}}
+        return None, True, "keys missing"
     auth = base64.b64encode(f"{key_id}:{key_secret}".encode("utf-8")).decode("ascii")
-    req = urllib.request.Request(
-        f"https://api.razorpay.com/v1/{path}",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "content-type": "application/json",
-            "authorization": f"Basic {auth}",
-            "user-agent": "Mozilla/5.0",
-        },
-        method="PATCH",
-    )
+    headers = {"authorization": f"Basic {auth}", "user-agent": "Mozilla/5.0"}
+    data = None
+    if payload is not None:
+        headers["content-type"] = "application/json"
+        data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(f"{API_BASE}/{path}", data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            return json.loads(resp.read().decode("utf-8")), False, ""
     except urllib.error.HTTPError as exc:
         try:
-            return json.loads(exc.read().decode("utf-8"))
+            return json.loads(exc.read().decode("utf-8")), False, ""
         except Exception:
-            return {"error": {"description": f"HTTP {exc.code}"}}
+            return None, False, f"HTTP {exc.code}"
     except Exception as exc:
-        return {"error": {"description": str(exc)}}
+        return None, True, str(exc)
+
+
+def _razorpay_get(path: str, timeout: int = 8) -> dict:
+    obj, network_failure, desc = _razorpay_call("GET", path, timeout=timeout)
+    if obj is not None:
+        return obj
+    return {} if network_failure else {"error": {"description": desc}}
+
+
+def _razorpay_patch(path: str, payload: dict, timeout: int = 10) -> dict:
+    obj, _, desc = _razorpay_call("PATCH", path, payload, timeout=timeout)
+    return obj if obj is not None else {"error": {"description": desc}}
 
 
 def set_payment_notes(payment_id: str, existing_notes, new_notes: dict) -> bool:
-    if not (os.getenv("RAZORPAY_KEY_ID", "").strip() and os.getenv("RAZORPAY_KEY_SECRET", "").strip() and payment_id):
+    key_id, key_secret = _razorpay_keys()
+    if not (key_id and key_secret and payment_id):
         return False
     merged = {**(existing_notes if isinstance(existing_notes, dict) else {}), **new_notes}
     obj = _razorpay_patch(f"payments/{payment_id}", {"notes": merged})
     return isinstance(obj, dict) and obj.get("id") == payment_id and "error" not in obj
 
 
-def _razorpay_get(path: str) -> dict:
-    key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
-    key_secret = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
-    if not (key_id and key_secret):
-        return {}
-    auth = base64.b64encode(f"{key_id}:{key_secret}".encode("utf-8")).decode("ascii")
-    req = urllib.request.Request(
-        f"https://api.razorpay.com/v1/{path}",
-        headers={"authorization": f"Basic {auth}", "user-agent": "Mozilla/5.0"},
-        method="GET",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        try:
-            return json.loads(exc.read().decode("utf-8"))
-        except Exception:
-            return {"error": {"description": f"HTTP {exc.code}"}}
-    except Exception:
-        return {}
+# -------------------------------------------------------- payload parsing ---
 
 
 def _clean_page_text(value) -> str:
@@ -176,6 +190,19 @@ def _description_from_obj(obj) -> str:
             if text:
                 return text
     return ""
+
+
+def _pick_note(mapping, keys: tuple, default: str = ""):
+    if not isinstance(mapping, dict):
+        return default
+    for key in keys:
+        value = mapping.get(key)
+        if value:
+            return value
+    return default
+
+
+# ------------------------------------------------------ payment page trace ---
 
 
 def _find_link_by_payment(payment_id: str, pages: int = 3) -> dict:
@@ -276,6 +303,27 @@ def trace_payment_page(payment_id: str, order_id: str, payment: dict = None, lin
     return page_title, (page_desc or desc)
 
 
+def _trace_until_found(payment_id: str, order_id: str, remote_payment: dict, link_entity: dict) -> tuple:
+    page_title, page_desc = trace_payment_page(payment_id, order_id, remote_payment, link_entity)
+    if page_title or page_desc:
+        return page_title, page_desc
+    deadline = time.monotonic() + PAGE_TRACE_WAIT
+    delay = PAGE_TRACE_DELAY
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(delay, remaining))
+        page_title, page_desc = trace_payment_page(payment_id, order_id, remote_payment, link_entity)
+        if page_title or page_desc:
+            return page_title, page_desc
+        delay = min(delay * 2, 8)
+    return page_title, page_desc
+
+
+# ----------------------------------------------------------- pillar rules ---
+
+
 def _norm_text(value: str, default: str) -> str:
     return (value or default).replace("\r\n", "\n").replace("\r", "\n").strip()
 
@@ -344,6 +392,9 @@ def resolve_pillar(rules: dict, explicit_code: str = "", raw_description: str = 
         "email_body": "Namaskaram {name}, thank you for your generous donation of {amount}.",
     }
     return rule, clean_description
+
+
+# --------------------------------------------------------- receipt & email ---
 
 
 def build_pdf(path: Path, receipt_no: str, donor_name: str, email: str, formatted_amount: str, pillar: str, campaign_desc: str, donor_note: str, tax_id: str):
@@ -562,6 +613,9 @@ def extract_stripe_donor_note(session: dict, metadata: dict) -> str:
     return ""
 
 
+# --------------------------------------------------------------- pipeline ---
+
+
 def process_donation(
     payment_id: str,
     amount_major: float,
@@ -632,21 +686,33 @@ def process_donation(
     }
 
 
+# ----------------------------------------------------------------- routes ---
+
+
 @app.get("/health")
 def health():
     return jsonify({"status": "ok", "commit": os.getenv("RENDER_GIT_COMMIT", "")[:7]})
 
 
-@app.get("/debug/payment/<payment_id>")
-def debug_payment(payment_id):
+# -------------------------------------------------------- debug endpoints ---
+
+
+def _debug_guard():
     secret = os.getenv("RAZORPAY_WEBHOOK_SECRET", "")
     if secret and request.args.get("secret", "") != secret:
         return jsonify({"error": "forbidden"}), 403
-    key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
-    key_secret = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
+    return None
+
+
+@app.get("/debug/payment/<payment_id>")
+def debug_payment(payment_id):
+    blocked = _debug_guard()
+    if blocked:
+        return blocked
+    key_id, key_secret = _razorpay_keys()
     info = {
         "keys_present": bool(key_id and key_secret),
-        "key_mode": "test" if key_id.startswith("rzp_test_") else ("live" if key_id.startswith("rzp_live_") else ""),
+        "key_mode": _key_mode(),
     }
     payment = _razorpay_get(f"payments/{payment_id}")
     if not (isinstance(payment, dict) and payment and "error" not in payment):
@@ -788,10 +854,9 @@ def _probe_summary(obj) -> dict:
 
 @app.get("/debug/probe/<target>")
 def debug_probe(target):
-    secret = os.getenv("RAZORPAY_WEBHOOK_SECRET", "")
-    if secret and request.args.get("secret", "") != secret:
-        return jsonify({"error": "forbidden"}), 403
-    key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
+    blocked = _debug_guard()
+    if blocked:
+        return blocked
     results = {}
 
     def run(label, path):
@@ -822,16 +887,16 @@ def debug_probe(target):
             results["payment"] = {"found": False}
     return jsonify({
         "target": target,
-        "key_mode": "test" if key_id.startswith("rzp_test_") else ("live" if key_id.startswith("rzp_live_") else ""),
+        "key_mode": _key_mode(),
         "results": results,
     })
 
 
 @app.get("/debug/events")
 def debug_events():
-    secret = os.getenv("RAZORPAY_WEBHOOK_SECRET", "")
-    if secret and request.args.get("secret", "") != secret:
-        return jsonify({"error": "forbidden"}), 403
+    blocked = _debug_guard()
+    if blocked:
+        return blocked
     with sqlite3.connect(DB_PATH) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
@@ -854,9 +919,9 @@ def debug_events():
 
 @app.get("/debug/stamp/<payment_id>")
 def debug_stamp(payment_id):
-    secret = os.getenv("RAZORPAY_WEBHOOK_SECRET", "")
-    if secret and request.args.get("secret", "") != secret:
-        return jsonify({"error": "forbidden"}), 403
+    blocked = _debug_guard()
+    if blocked:
+        return blocked
     payment = _razorpay_get(f"payments/{payment_id}")
     if not (isinstance(payment, dict) and payment and "error" not in payment):
         return jsonify({"payment_found": False})
@@ -881,6 +946,9 @@ def debug_stamp(payment_id):
     }
     out["notes_after" if ok else "patch_response"] = obj.get("notes") if ok else obj
     return jsonify(out)
+
+
+# --------------------------------------------------------------- webhooks ---
 
 
 @app.post("/webhook/razorpay")
@@ -912,40 +980,20 @@ def razorpay_webhook():
     if isinstance(remote_notes, dict) and remote_notes.get("receipt_no"):
         return jsonify({"status": "duplicate_ignored", "payment_id": payment_id}), 200
 
-    explicit_code = notes.get("pillar_code") or notes.get("campaign_code") or ""
+    explicit_code = _pick_note(notes, ("pillar_code", "campaign_code"))
     raw_description = (
-        notes.get("purpose")
-        or notes.get("campaign")
+        _pick_note(notes, ("purpose", "campaign"))
         or _valid_text(entity.get("description"))
         or ""
     )
-    donor_note = (
-        notes.get("donor_note")
-        or notes.get("user_description")
-        or notes.get("message")
-        or notes.get("note")
-        or notes.get("comments")
-        or ""
+    donor_note = _pick_note(
+        notes, ("donor_note", "user_description", "message", "note", "comments")
     )
     page_title, page_desc = "", ""
     if not explicit_code or not raw_description:
-        page_title, page_desc = trace_payment_page(
+        page_title, page_desc = _trace_until_found(
             payment_id, entity.get("order_id") or "", remote_payment, link_entity
         )
-        if not (page_title or page_desc):
-            deadline = time.monotonic() + PAGE_TRACE_WAIT
-            delay = PAGE_TRACE_DELAY
-            while time.monotonic() < deadline:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                time.sleep(min(delay, remaining))
-                page_title, page_desc = trace_payment_page(
-                    payment_id, entity.get("order_id") or "", remote_payment, link_entity
-                )
-                if page_title or page_desc:
-                    break
-                delay = min(delay * 2, 8)
     if not raw_description:
         raw_description = page_desc
 
@@ -954,7 +1002,7 @@ def razorpay_webhook():
         amount_major=int(entity.get("amount", 0)) / 100.0,
         currency=entity.get("currency", "INR"),
         donor_email=entity.get("email", ""),
-        donor_name=notes.get("full_name") or notes.get("name") or "Devotee",
+        donor_name=_pick_note(notes, ("full_name", "name"), "Devotee"),
         raw_description=raw_description,
         explicit_code=explicit_code,
         donor_note=donor_note,
