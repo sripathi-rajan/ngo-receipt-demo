@@ -1,12 +1,12 @@
 pillar_code,pillar_name,email_subject,email_body
-GC,General Corpus,Thank you for your donation,Namaskaram {name}, thank you for your generous donation of {amount} towards our General Corpus.
-YS,Yagna Support,Thank you for supporting Yagna Support,Namaskaram {name}, thank you for your donation of {amount} towards Yagna Support.
-G,Goshalai Support,Thank you for supporting Goshalai Support,Namaskaram {name}, thank you for your donation of {amount} towards Goshalai Support.
-GS,Gnanam Series Classes Vedic,Thank you for supporting Gnanam Series Classes Vedic,Namaskaram {name}, thank you for your donation of {amount} towards Gnanam Series Classes Vedic.
-ES,Education Support,Thank you for supporting Education Support,Namaskaram {name}, thank you for your donation of {amount} towards Education Support.
-HC,Health Care,Thank you for supporting Health Care,Namaskaram {name}, thank you for your donation of {amount} towards Health Care.
-VS,Vedapatashala Support,Thank you for supporting Vedapatashala Support,Namaskaram {name}, thank you for your donation of {amount} towards Vedapatashala Support.
-MS,Marriage Support,Thank you for supporting Marriage Support,Namaskaram {name}, thank you for your donation of {amount} towards Marriage Support.
-DW,Destitute Women Empowerment,Thank you for supporting Destitute Women Empowerment,Namaskaram {name}, thank you for your donation of {amount} towards Destitute Women Empowerment.
-LR,Last Rites Support,Thank you for supporting Last Rites Support,Namaskaram {name}, thank you for your donation of {amount} towards Last Rites Support.
-DU,Dharma Samashti Upanayanam,Thank you for supporting Dharma Samashti Upanayanam,Namaskaram {name}, thank you for your donation of {amount} towards Dharma Samashti Upanayanam.
+GC,General Corpus,Thank you for your donation,"Namaskaram {name}, thank you for your generous donation of {amount} towards our General Corpus."
+YS,Yagna Support,Thank you for supporting Yagna Support,"Namaskaram {name}, thank you for your donation of {amount} towards Yagna Support."
+G,Goshalai Support,Thank you for supporting Goshalai Support,"Namaskaram {name}, thank you for your donation of {amount} towards Goshalai Support."
+GS,Gnanam Series Classes Vedic,Thank you for supporting Gnanam Series Classes Vedic,"Namaskaram {name}, thank you for your donation of {amount} towards Gnanam Series Classes Vedic."
+ES,Education Support,Thank you for supporting Education Support,"Namaskaram {name}, thank you for your donation of {amount} towards Education Support."
+HC,Health Care,Thank you for supporting Health Care,"Namaskaram {name}, thank you for your donation of {amount} towards Health Care."
+VS,Vedapatashala Support,Thank you for supporting Vedapatashala Support,"Namaskaram {name}, thank you for your donation of {amount} towards Vedapatashala Support."
+MS,Marriage Support,Thank you for supporting Marriage Support,"Namaskaram {name}, thank you for your donation of {amount} towards Marriage Support."
+DW,Destitute Women Empowerment,Thank you for supporting Destitute Women Empowerment,"Namaskaram {name}, thank you for your donation of {amount} towards Destitute Women Empowerment."
+LR,Last Rites Support,Thank you for supporting Last Rites Support,"Namaskaram {name}, thank you for your donation of {amount} towards Last Rites Support."
+DU,Dharma Samashti Upanayanam,Thank you for supporting Dharma Samashti Upanayanam,"Namaskaram {name}, thank you for your donation of {amount} towards Dharma Samashti Upanayanam."
