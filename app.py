@@ -742,6 +742,9 @@ def debug_probe(target):
     run("payment_link", f"payment_links/{target}")
     run("payment_link_payments", f"payment_links/{target}/payments")
     run("payment_page", f"payment_pages/{target}")
+    run("payment_page_payments", f"payment_pages/{target}/payments")
+    run("payment_pages_list", "payment_pages?count=100")
+    run("payment_pages_plain", "payment_pages")
     if target.startswith("pay_"):
         payment = _razorpay_get(f"payments/{target}")
         if isinstance(payment, dict) and payment and "error" not in payment:
