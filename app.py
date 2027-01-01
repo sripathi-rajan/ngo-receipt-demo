@@ -308,7 +308,7 @@ def send_email(
             headers={"content-type": "application/json", "User-Agent": "Mozilla/5.0"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=55) as resp:
             reply = resp.read().decode("utf-8", "ignore").strip()
         if reply.lower() != "ok":
             raise RuntimeError(f"GAS mail relay rejected request: {reply[:200]}")
@@ -496,8 +496,12 @@ def process_donation(
         receipt_no = f"NGO-{datetime.now(timezone.utc).year}-{payment_id[-10:]}"
         pdf_path = RECEIPT_DIR / f"{receipt_no}.pdf"
         build_pdf(pdf_path, receipt_no, clean_name, donor_email, formatted_amount, pillar, final_desc, clean_note, tax_id)
+    except Exception:
+        release_payment(payment_id)
+        raise
 
-        if donor_email:
+    if donor_email:
+        try:
             send_email(
                 donor_email,
                 subject,
@@ -511,9 +515,10 @@ def process_donation(
                 description=final_desc,
                 donor_note=clean_note,
             )
-    except Exception:
-        release_payment(payment_id)
-        raise
+        except Exception:
+            # Keep the claim: the mail relay may have sent before the timeout
+            # surfaced here. Releasing would let Razorpay retries resend.
+            return {"status": "send_failed", "payment_id": payment_id}
 
     return {
         "status": "processed",
@@ -527,7 +532,7 @@ def process_donation(
 
 @app.get("/health")
 def health():
-    return jsonify({"status": "ok"})
+    return jsonify({"status": "ok", "commit": os.getenv("RENDER_GIT_COMMIT", "")[:7]})
 
 
 @app.post("/webhook/razorpay")

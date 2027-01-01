@@ -461,6 +461,24 @@ def run_extras():
             ("emails for payment", len(race_emails), 1),
         ], "expected -> processed once; retry during first send returns duplicate_ignored; 1 email")
 
+        send_attempts = []
+
+        def send_failing(to_email, subject, body, attachment_path, **kw):
+            send_attempts.append(kw.get("payment_id"))
+            raise TimeoutError("GAS relay timed out after sending")
+
+        appmod.send_email = send_failing
+        try:
+            status, res = sb.pay("pay_timeout", "GS-25 Vedic class", notes={"full_name": "Pathi"})
+        finally:
+            appmod.send_email = orig_send
+        status2, res2 = sb.pay("pay_timeout", "GS-25 Vedic class", notes={"full_name": "Pathi"})
+        verify("send timeout keeps claim; Razorpay retry cannot resend", [
+            ("first result.status", res.get("status"), "send_failed"),
+            ("retry result.status", res2.get("status"), "duplicate_ignored"),
+            ("send attempts", len(send_attempts), 1),
+        ], "expected -> GAS called once even when slow relay times out; retries ignored")
+
         def fake_get_stamped(path):
             if path == "payments/pay_after_restart":
                 return {"id": "pay_after_restart", "notes": {"pillar_code": "GS", "receipt_no": "NGO-2027-0000000001"}}

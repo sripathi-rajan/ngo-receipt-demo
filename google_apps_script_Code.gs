@@ -114,42 +114,55 @@ function doPost(e) {
     return ContentService.createTextOutput("unauthorized");
   }
 
-  const pillar = (data.pillar || "General Corpus").trim();
-  const pdfBlob = Utilities.newBlob(
-    Utilities.base64Decode(data.pdf_base64),
-    "application/pdf",
-    data.filename
-  );
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const cache = CacheService.getScriptCache();
+    const dedupeKey = data.payment_id ? "pay_" + data.payment_id : "";
+    if (dedupeKey && cache.get(dedupeKey)) {
+      return ContentService.createTextOutput("ok");
+    }
 
-  const draft = GmailApp.createDraft(data.to, data.subject, data.body, {
-    name: "NGO Receipts",
-    attachments: [pdfBlob]
-  });
-  const sentMsg = draft.send();
+    const pillar = (data.pillar || "General Corpus").trim();
+    const pdfBlob = Utilities.newBlob(
+      Utilities.base64Decode(data.pdf_base64),
+      "application/pdf",
+      data.filename
+    );
 
-  getOrCreateLabel("Donations");
-  const pillarLabel = getOrCreateLabel("Donations/" + pillar);
-  sentMsg.getThread().addLabel(pillarLabel);
+    const draft = GmailApp.createDraft(data.to, data.subject, data.body, {
+      name: "NGO Receipts",
+      attachments: [pdfBlob]
+    });
+    const sentMsg = draft.send();
 
-  const folder = getOrCreateSubfolder(ROOT_DRIVE_FOLDER, pillar);
-  const savedFile = folder.createFile(pdfBlob);
+    getOrCreateLabel("Donations");
+    const pillarLabel = getOrCreateLabel("Donations/" + pillar);
+    sentMsg.getThread().addLabel(pillarLabel);
 
-  const ss = SpreadsheetApp.openById(SHEET_ID);
-  const sheet = ensureDonationsSheet(ss);
-  sheet.appendRow([
-    new Date(),
-    data.payment_id || "",
-    data.donor_name || "",
-    data.to || "",
-    pillar,
-    data.description || "",
-    data.donor_note || "",
-    Number(data.amount || 0),
-    savedFile.getUrl()
-  ]);
-  ensureSummarySheet(ss);
+    const folder = getOrCreateSubfolder(ROOT_DRIVE_FOLDER, pillar);
+    const savedFile = folder.createFile(pdfBlob);
 
-  return ContentService.createTextOutput("ok");
+    const ss = SpreadsheetApp.openById(SHEET_ID);
+    const sheet = ensureDonationsSheet(ss);
+    sheet.appendRow([
+      new Date(),
+      data.payment_id || "",
+      data.donor_name || "",
+      data.to || "",
+      pillar,
+      data.description || "",
+      data.donor_note || "",
+      Number(data.amount || 0),
+      savedFile.getUrl()
+    ]);
+    ensureSummarySheet(ss);
+
+    if (dedupeKey) cache.put(dedupeKey, "done", 21600);
+    return ContentService.createTextOutput("ok");
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function authorizePermissions() {
