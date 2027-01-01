@@ -153,14 +153,17 @@ class Sandbox:
         appmod.send_email, appmod.set_payment_notes, appmod.build_pdf, appmod._razorpay_get = self._orig
         self.tmp.cleanup()
 
-    def pay(self, payment_id, description, notes=None, order_id=None):
+    def pay(self, payment_id, description, notes=None, order_id=None, event="payment.captured", link_entity=None):
         entity = {
             "id": payment_id, "amount": 100, "currency": "INR", "email": "pathisri15@gmail.com",
             "description": description, "notes": notes if notes is not None else {},
         }
         if order_id:
             entity["order_id"] = order_id
-        body = json.dumps({"event": "payment.captured", "payload": {"payment": {"entity": entity}}}).encode("utf-8")
+        payload = {"payment": {"entity": entity}}
+        if link_entity is not None:
+            payload["payment_link"] = {"entity": link_entity}
+        body = json.dumps({"event": event, "payload": payload}).encode("utf-8")
         r = self.client.post("/webhook/razorpay", data=body, content_type="application/json")
         return r.status_code, r.get_json()
 
@@ -192,7 +195,7 @@ def run_pillar_table():
                 ("pdf amount", pdf.get("formatted_amount"), "INR 1"),
                 ("pdf donor", pdf.get("donor_name"), "Pathi"),
                 ("pdf file written", pdf_bytes > 0, True),
-                ("notes stamp", stamp, (pid, {"pillar_code": code})),
+                ("notes stamp", stamp, (pid, {"pillar_code": code, "receipt_no": r.get("receipt_no")})),
             ]
             detail = (
                 f"expected -> code={code}, pillar='{PILLAR_NAMES[code]}', campaign='{campaign}'\n"
@@ -298,6 +301,101 @@ def run_trace():
             ("email subject", email["subject"], subj),
         ], f"expected -> GC / campaign 'Goshala B - Cow shelter repair' / subject '{subj}'")
 
+        quill_desc = json.dumps({
+            "value": [{"insert": "Support the veda classes by your contribution\n"}],
+            "metaText": "Support the veda classes by your contribution. ",
+        })
+        live_page = {
+            "id": "pl_UJ6LM92atnLqUp",
+            "title": "GS-25 Gnaynam Series Class",
+            "description": quill_desc,
+        }
+
+        def fake_get_page(path):
+            if path in ("payments/pay_pp_gs", "payments/pay_pp_gs2"):
+                return {"id": path.split("/")[-1], "description": None, "notes": {}, "order_id": "order_pp_gs"}
+            if path == "orders/order_pp_gs":
+                return {"id": "order_pp_gs", "product_id": "UJ6LM92atnLqUp", "product_type": "payment_link_v2"}
+            if path == "payment_links/pl_UJ6LM92atnLqUp":
+                return live_page
+            return {}
+
+        appmod._razorpay_get = fake_get_page
+        status, res = sb.pay("pay_pp_gs", None, notes={"full_name": "Pathi"}, order_id="order_pp_gs")
+        subj, body = expected_email("GS", "Support the veda classes by your contribution")
+        email = sb.emails[-1]
+        verify("Payment Page trace: payment -> order -> page title (GS-25) + description", [
+            ("pillar_code", res["pillar_code"], "GS"),
+            ("pillar", res["pillar"], "Gnanam Series Classes Vedic"),
+            ("campaign", res["campaign"], "Support the veda classes by your contribution"),
+            ("email subject", email["subject"], subj),
+            ("email body", email["body"], body),
+        ], f"expected -> GS from page title 'GS-25 Gnaynam Series Class', campaign from page description / subject '{subj}'")
+
+        status, res = sb.pay("pay_pp_gs2", "#QflcnnZqCekuvL", notes={}, order_id="order_pp_gs")
+        email = sb.emails[-1]
+        verify("Payment Page trace ignores '#' placeholder payment description", [
+            ("pillar_code", res["pillar_code"], "GS"),
+            ("campaign", res["campaign"], "Support the veda classes by your contribution"),
+            ("email subject", email["subject"], subj),
+        ], "expected -> GS (not GC from '#Qfl...' placeholder)")
+
+        def fake_get_plpaid(path):
+            if path == "payments/pay_plpaid":
+                return {"id": "pay_plpaid", "description": None, "notes": {}}
+            if path == "payment_links/pl_UJ6LM92atnLqUp":
+                return live_page
+            if path == "payments/pay_pltitle":
+                return {"id": "pay_pltitle", "description": None, "notes": {}}
+            if path == "payment_links/pl_titleonly":
+                return {"id": "pl_titleonly", "title": "G-25 Goshala A - Cow medical treatment", "description": None}
+            return {}
+
+        appmod._razorpay_get = fake_get_plpaid
+        status, res = sb.pay(
+            "pay_plpaid", "#QflcnnZqCekuvL", notes={},
+            event="payment_link.paid",
+            link_entity={"id": "pl_UJ6LM92atnLqUp", "description": quill_desc},
+        )
+        email = sb.emails[-1]
+        verify("payment_link.paid event: page entity description + fetched title -> GS", [
+            ("result.status", res.get("status"), "processed"),
+            ("pillar_code", res["pillar_code"], "GS"),
+            ("campaign", res["campaign"], "Support the veda classes by your contribution"),
+            ("email subject", email["subject"], subj),
+        ], "expected -> GS / campaign from page description, title fetched by page id")
+
+        before = len(sb.emails)
+        status, res = sb.pay("pay_plpaid", "#QflcnnZqCekuvL", notes={})
+        verify("payment.captured after payment_link.paid is ignored (same payment)", [
+            ("result.status", res.get("status"), "duplicate_ignored"),
+            ("extra emails", len(sb.emails) - before, 0),
+        ], "expected -> duplicate_ignored; both events cannot double-send")
+
+        title_subj, title_body = expected_email("G", "Goshala A - Cow medical treatment", donor="Devotee")
+        status, res = sb.pay(
+            "pay_pltitle", None, notes={},
+            event="payment_link.paid",
+            link_entity={"id": "pl_titleonly", "title": "G-25 Goshala A - Cow medical treatment"},
+        )
+        email = sb.emails[-1]
+        verify("Payment Page with title only: code and campaign from title", [
+            ("pillar_code", res["pillar_code"], "G"),
+            ("campaign", res["campaign"], "Goshala A - Cow medical treatment"),
+            ("email subject", email["subject"], title_subj),
+            ("email body", email["body"], title_body),
+        ], f"expected -> G / campaign 'Goshala A - Cow medical treatment' / subject '{title_subj}'")
+
+        appmod._razorpay_get = lambda path: {}
+        status, res = sb.pay("pay_placeholder_only", "#QflcnnZqCekuvL", notes={}, order_id="order_missing")
+        email = sb.emails[-1]
+        verify("'#' placeholder with no page data falls back to GC template", [
+            ("pillar_code", res["pillar_code"], "GC"),
+            ("campaign", res["campaign"], "General Corpus"),
+            ("email subject", email["subject"], "Dhanyavaadah for your generous contribution"),
+            ("email body", email["body"], expected_gc_body("Devotee", "our General Corpus")),
+        ], "expected -> GC template fallback, never '#Qfl...' as campaign")
+
 
 def run_extras():
     print("\n=== 5. Donor note, missing name, duplicate replay ===")
@@ -342,6 +440,40 @@ def run_extras():
             ("extra PDFs", len(sb.pdfs) - before_pdfs, 0),
             ("extra stamps", len(sb.stamps) - before_stamps, 0),
         ], "expected -> duplicate_ignored, no second email/PDF/stamp")
+
+        reentrant = []
+        orig_send = appmod.send_email
+
+        def send_with_retry(to_email, subject, body, attachment_path, **kw):
+            orig_send(to_email, subject, body, attachment_path, **kw)
+            if kw.get("payment_id") == "pay_race":
+                reentrant.append(sb.pay("pay_race", "GS-25 Vedic class", notes={"full_name": "Pathi"}))
+
+        appmod.send_email = send_with_retry
+        try:
+            status, res = sb.pay("pay_race", "GS-25 Vedic class", notes={"full_name": "Pathi"})
+        finally:
+            appmod.send_email = orig_send
+        race_emails = [e for e in sb.emails if e.get("payment_id") == "pay_race"]
+        verify("retry arriving mid-send is ignored (claim-before-send)", [
+            ("first result", res.get("status"), "processed"),
+            ("retry result", reentrant[0][1].get("status") if reentrant else None, "duplicate_ignored"),
+            ("emails for payment", len(race_emails), 1),
+        ], "expected -> processed once; retry during first send returns duplicate_ignored; 1 email")
+
+        def fake_get_stamped(path):
+            if path == "payments/pay_after_restart":
+                return {"id": "pay_after_restart", "notes": {"pillar_code": "GS", "receipt_no": "NGO-2027-0000000001"}}
+            return {}
+
+        appmod._razorpay_get = fake_get_stamped
+        before_emails = len(sb.emails)
+        status, res = sb.pay("pay_after_restart", "GS-25 Vedic class", notes={"full_name": "Pathi"})
+        appmod._razorpay_get = lambda path: {}
+        verify("payment already stamped in Razorpay notes is ignored after DB loss", [
+            ("result.status", res.get("status"), "duplicate_ignored"),
+            ("extra emails", len(sb.emails) - before_emails, 0),
+        ], "expected -> duplicate_ignored from notes.receipt_no even with empty local DB")
 
 
 def run_csv_and_patch():

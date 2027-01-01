@@ -26,18 +26,18 @@ def init_db():
         conn.execute("CREATE TABLE IF NOT EXISTS payments (id TEXT PRIMARY KEY, created_at TEXT)")
 
 
-def is_duplicate(payment_id: str) -> bool:
+def claim_payment(payment_id: str) -> bool:
     with sqlite3.connect(DB_PATH) as conn:
-        cur = conn.execute("SELECT 1 FROM payments WHERE id = ?", (payment_id,))
-        return cur.fetchone() is not None
-
-
-def mark_processed(payment_id: str):
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
+        cur = conn.execute(
             "INSERT OR IGNORE INTO payments (id, created_at) VALUES (?, ?)",
             (payment_id, datetime.now(timezone.utc).isoformat()),
         )
+        return cur.rowcount == 1
+
+
+def release_payment(payment_id: str):
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("DELETE FROM payments WHERE id = ?", (payment_id,))
 
 
 def set_payment_notes(payment_id: str, existing_notes, new_notes: dict) -> bool:
@@ -82,32 +82,96 @@ def _razorpay_get(path: str) -> dict:
         return {}
 
 
+def _clean_page_text(value) -> str:
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    text = value.strip()
+    if text.startswith("{"):
+        try:
+            obj = json.loads(text)
+        except Exception:
+            return text
+        if isinstance(obj, dict):
+            parts = [
+                seg.get("insert", "")
+                for seg in obj.get("value") or []
+                if isinstance(seg, dict) and isinstance(seg.get("insert"), str)
+            ]
+            joined = " ".join(p.strip() for p in parts if p.strip()).strip()
+            if joined:
+                return joined
+            meta = obj.get("metaText")
+            if isinstance(meta, str) and meta.strip():
+                return meta.strip()
+    return text
+
+
+def _valid_text(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = _clean_page_text(value)
+    if not text or text.startswith("#"):
+        return ""
+    return text
+
+
+def _page_title_and_desc(obj) -> tuple:
+    if not isinstance(obj, dict):
+        return "", ""
+    title = _valid_text(obj.get("title")) or _valid_text(obj.get("name"))
+    description = _valid_text(obj.get("description"))
+    return title, description
+
+
 def _description_from_obj(obj) -> str:
     if not isinstance(obj, dict):
         return ""
     for key in ("description", "purpose", "campaign", "title"):
-        val = obj.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
+        text = _valid_text(obj.get(key))
+        if text:
+            return text
     notes = obj.get("notes")
     if isinstance(notes, dict):
         for key in ("purpose", "campaign", "description", "campaign_desc", "title"):
-            val = notes.get(key)
-            if isinstance(val, str) and val.strip():
-                return val.strip()
+            text = _valid_text(notes.get(key))
+            if text:
+                return text
     return ""
 
 
-def trace_payment_description(payment_id: str, order_id: str) -> str:
-    payment = _razorpay_get(f"payments/{payment_id}") if payment_id else {}
-    desc = _description_from_obj(payment)
+def trace_payment_page(payment_id: str, order_id: str, payment: dict = None, link_entity: dict = None) -> tuple:
+    page_title, page_desc = _page_title_and_desc(link_entity)
+    if payment is None:
+        payment = _razorpay_get(f"payments/{payment_id}") if payment_id else {}
     notes = payment.get("notes") if isinstance(payment, dict) else None
-    link_id = str(notes.get("payment_link_id") or notes.get("payment_link") or "") if isinstance(notes, dict) else ""
-    if not desc and link_id:
-        desc = _description_from_obj(_razorpay_get(f"payment_links/{link_id}"))
-    if not desc and order_id:
-        desc = _description_from_obj(_razorpay_get(f"orders/{order_id}"))
-    return desc
+    link_id = ""
+    if isinstance(notes, dict):
+        link_id = str(notes.get("payment_link_id") or notes.get("payment_link") or "")
+    if isinstance(link_entity, dict) and link_entity.get("id"):
+        link_id = link_id or str(link_entity.get("id"))
+    if link_id and not (page_title and page_desc):
+        t, d = _page_title_and_desc(_razorpay_get(f"payment_links/{link_id}"))
+        page_title = page_title or t
+        page_desc = page_desc or d
+
+    desc = _description_from_obj(payment)
+    if not desc:
+        if not order_id and isinstance(payment, dict):
+            order_id = str(payment.get("order_id") or "")
+        if order_id:
+            order = _razorpay_get(f"orders/{order_id}")
+            desc = _description_from_obj(order)
+            product_id = str(order.get("product_id") or "") if isinstance(order, dict) else ""
+            if product_id and not (page_title and page_desc):
+                for candidate in (f"plink_{product_id}", f"pl_{product_id}", product_id):
+                    link_obj = _razorpay_get(f"payment_links/{candidate}")
+                    if isinstance(link_obj, dict) and link_obj and "error" not in link_obj:
+                        t, d = _page_title_and_desc(link_obj)
+                        if t or d:
+                            page_title = page_title or t
+                            page_desc = page_desc or d
+                            break
+    return page_title, (page_desc or desc)
 
 
 def _norm_text(value: str, default: str) -> str:
@@ -139,6 +203,14 @@ def _match_code(raw: str, rules: dict) -> str:
         return code
     if re.match(r"^([A-Za-z]{1,4})[0-9]*$", code) and code.rstrip("0123456789") in rules:
         return code
+    return ""
+
+
+def _code_from_text(text: str, rules: dict) -> str:
+    for token in (text or "").split()[:4]:
+        candidate = _match_code(token.strip(":|,[]()"), rules)
+        if candidate:
+            return candidate
     return ""
 
 
@@ -398,42 +470,51 @@ def process_donation(
     explicit_code: str = "",
     donor_note: str = "",
     tax_id: str = "",
+    page_title: str = "",
 ):
-    if not payment_id or is_duplicate(payment_id):
+    if not payment_id or not claim_payment(payment_id):
         return {"status": "duplicate_ignored", "payment_id": payment_id}
 
-    rules = load_rules()
-    rule, campaign_desc = resolve_pillar(rules, explicit_code, raw_description)
-    pillar = rule["pillar_name"]
-    clean_name = (donor_name or "Devotee").strip()
-    clean_note = (donor_note or "").strip()
-    currency_upper = (currency or "INR").upper()
-    amount_str = f"{amount_major:,.2f}" if amount_major % 1 else f"{int(amount_major):,}"
-    formatted_amount = f"{currency_upper} {amount_str}"
+    try:
+        rules = load_rules()
+        title_code = _code_from_text(page_title, rules)
+        rule, campaign_desc = resolve_pillar(rules, explicit_code or title_code, raw_description)
+        if not campaign_desc and page_title:
+            campaign_desc = page_title
+            if title_code and page_title.upper().startswith(title_code.upper()):
+                campaign_desc = page_title[len(title_code):].strip(" -:|,") or page_title
+        pillar = rule["pillar_name"]
+        clean_name = (donor_name or "Devotee").strip()
+        clean_note = (donor_note or "").strip()
+        currency_upper = (currency or "INR").upper()
+        amount_str = f"{amount_major:,.2f}" if amount_major % 1 else f"{int(amount_major):,}"
+        formatted_amount = f"{currency_upper} {amount_str}"
 
-    subject, body = generate_email_content(clean_name, formatted_amount, currency_upper, campaign_desc, clean_note, rule)
-    final_desc = campaign_desc or pillar
+        subject, body = generate_email_content(clean_name, formatted_amount, currency_upper, campaign_desc, clean_note, rule)
+        final_desc = campaign_desc or pillar
 
-    receipt_no = f"NGO-{datetime.now(timezone.utc).year}-{payment_id[-10:]}"
-    pdf_path = RECEIPT_DIR / f"{receipt_no}.pdf"
-    build_pdf(pdf_path, receipt_no, clean_name, donor_email, formatted_amount, pillar, final_desc, clean_note, tax_id)
+        receipt_no = f"NGO-{datetime.now(timezone.utc).year}-{payment_id[-10:]}"
+        pdf_path = RECEIPT_DIR / f"{receipt_no}.pdf"
+        build_pdf(pdf_path, receipt_no, clean_name, donor_email, formatted_amount, pillar, final_desc, clean_note, tax_id)
 
-    if donor_email:
-        send_email(
-            donor_email,
-            subject,
-            body,
-            pdf_path,
-            pillar=pillar,
-            payment_id=payment_id,
-            donor_name=clean_name,
-            amount_major=amount_major,
-            currency=currency_upper,
-            description=final_desc,
-            donor_note=clean_note,
-        )
+        if donor_email:
+            send_email(
+                donor_email,
+                subject,
+                body,
+                pdf_path,
+                pillar=pillar,
+                payment_id=payment_id,
+                donor_name=clean_name,
+                amount_major=amount_major,
+                currency=currency_upper,
+                description=final_desc,
+                donor_note=clean_note,
+            )
+    except Exception:
+        release_payment(payment_id)
+        raise
 
-    mark_processed(payment_id)
     return {
         "status": "processed",
         "receipt_no": receipt_no,
@@ -461,13 +542,29 @@ def razorpay_webhook():
             return jsonify({"error": "invalid signature"}), 400
 
     data = json.loads(raw_body.decode("utf-8"))
-    if data.get("event") != "payment.captured":
+    if data.get("event") not in ("payment.captured", "payment_link.paid", "order.paid"):
         return jsonify({"status": "ignored"})
 
-    entity = (((data.get("payload") or {}).get("payment") or {}).get("entity")) or {}
-    notes = entity.get("notes") or {}
+    payload = data.get("payload") or {}
+    entity = ((payload.get("payment") or {}).get("entity")) or {}
+    link_entity = ((payload.get("payment_link") or {}).get("entity")) or {}
+    payment_id = entity.get("id", "")
+    if not payment_id:
+        return jsonify({"status": "ignored"})
+
+    notes = entity.get("notes") if isinstance(entity.get("notes"), dict) else {}
+    remote_payment = _razorpay_get(f"payments/{payment_id}")
+    remote_notes = remote_payment.get("notes") if isinstance(remote_payment, dict) else None
+    if isinstance(remote_notes, dict) and remote_notes.get("receipt_no"):
+        return jsonify({"status": "duplicate_ignored", "payment_id": payment_id}), 200
+
     explicit_code = notes.get("pillar_code") or notes.get("campaign_code") or ""
-    raw_description = notes.get("purpose") or notes.get("campaign") or entity.get("description") or ""
+    raw_description = (
+        notes.get("purpose")
+        or notes.get("campaign")
+        or _valid_text(entity.get("description"))
+        or ""
+    )
     donor_note = (
         notes.get("donor_note")
         or notes.get("user_description")
@@ -476,11 +573,16 @@ def razorpay_webhook():
         or notes.get("comments")
         or ""
     )
+    page_title, page_desc = "", ""
+    if not explicit_code or not raw_description:
+        page_title, page_desc = trace_payment_page(
+            payment_id, entity.get("order_id") or "", remote_payment, link_entity
+        )
     if not raw_description:
-        raw_description = trace_payment_description(entity.get("id", ""), entity.get("order_id") or "")
+        raw_description = page_desc
 
     result = process_donation(
-        payment_id=entity.get("id", ""),
+        payment_id=payment_id,
         amount_major=int(entity.get("amount", 0)) / 100.0,
         currency=entity.get("currency", "INR"),
         donor_email=entity.get("email", ""),
@@ -489,9 +591,12 @@ def razorpay_webhook():
         explicit_code=explicit_code,
         donor_note=donor_note,
         tax_id=notes.get("pan", ""),
+        page_title=page_title,
     )
-    if result.get("status") == "processed" and notes.get("pillar_code") != result.get("pillar_code"):
-        set_payment_notes(entity.get("id", ""), notes, {"pillar_code": result["pillar_code"]})
+    if result.get("status") == "processed":
+        stamp = {"pillar_code": result["pillar_code"], "receipt_no": result["receipt_no"]}
+        if notes.get("pillar_code") != stamp["pillar_code"] or notes.get("receipt_no") != stamp["receipt_no"]:
+            set_payment_notes(payment_id, notes, stamp)
     return jsonify(result), 200
 
 
