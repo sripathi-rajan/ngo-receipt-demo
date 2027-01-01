@@ -96,7 +96,7 @@ def build_pdf(path: Path, receipt_no: str, donor_name: str, email: str, formatte
     if donor_note:
         lines.append(f"Donor Note: {donor_note}")
     for line in lines:
-        pdf.multi_cell(0, 8, line)
+        pdf.multi_cell(pdf.epw, 8, line, new_x="LMARGIN", new_y="NEXT")
     pdf.output(str(path))
 
 
