@@ -561,30 +561,39 @@ def debug_payment(payment_id):
     info["payment_found"] = True
     info["payment_description"] = payment.get("description")
     info["payment_notes"] = payment.get("notes")
+    info["payment_keys"] = sorted(payment.keys())
+    info["payment_receipt"] = payment.get("receipt")
     order_id = str(payment.get("order_id") or "")
     info["payment_order_id"] = order_id
     order = _razorpay_get(f"orders/{order_id}") if order_id else {}
     order_ok = isinstance(order, dict) and order and "error" not in order
     info["order_found"] = order_ok
     if order_ok:
+        info["order"] = {k: v for k, v in order.items() if k != "public_key"}
         info["order_product_id"] = order.get("product_id")
         info["order_product_type"] = order.get("product_type")
     else:
         err = order.get("error") if isinstance(order, dict) else None
         info["order_error"] = (err or {}).get("description") if isinstance(err, dict) else ""
     tried = []
-    product_id = str(order.get("product_id") or "") if order_ok else ""
-    if product_id:
-        for candidate in (f"plink_{product_id}", f"pl_{product_id}", product_id):
-            link_obj = _razorpay_get(f"payment_links/{candidate}")
-            ok = isinstance(link_obj, dict) and link_obj and "error" not in link_obj
-            tried.append({"id": candidate, "found": ok})
-            if ok:
-                t, d = _page_title_and_desc(link_obj)
-                info["link_keys"] = sorted(link_obj.keys())
-                info["link_title"] = t
-                info["link_description"] = d
-                break
+    candidates = []
+    if order_ok and order.get("product_id"):
+        product_id = str(order.get("product_id"))
+        candidates = [f"plink_{product_id}", f"pl_{product_id}", product_id]
+    embedded = re.findall(r"\bpl_[A-Za-z0-9]+", json.dumps({"payment": payment, "order": order}))
+    candidates += [c for c in dict.fromkeys(embedded) if c not in candidates]
+    probes = [p.strip() for p in request.args.get("probe", "").split(",") if p.strip()]
+    candidates += [p for p in probes if p not in candidates]
+    for candidate in candidates:
+        link_obj = _razorpay_get(f"payment_links/{candidate}")
+        ok = isinstance(link_obj, dict) and link_obj and "error" not in link_obj
+        tried.append({"id": candidate, "found": ok})
+        if ok:
+            t, d = _page_title_and_desc(link_obj)
+            info["link_keys"] = sorted(link_obj.keys())
+            info["link_title"] = t
+            info["link_description"] = d
+            break
     info["links_tried"] = tried
     page_title, page_desc = trace_payment_page(payment_id, "", payment)
     info["trace_page_title"] = page_title
