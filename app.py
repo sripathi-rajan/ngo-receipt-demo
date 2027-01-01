@@ -40,6 +40,30 @@ def mark_processed(payment_id: str):
         )
 
 
+def set_payment_notes(payment_id: str, existing_notes, new_notes: dict) -> bool:
+    key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
+    key_secret = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
+    if not (key_id and key_secret and payment_id):
+        return False
+    merged = {**(existing_notes if isinstance(existing_notes, dict) else {}), **new_notes}
+    auth = base64.b64encode(f"{key_id}:{key_secret}".encode("utf-8")).decode("ascii")
+    req = urllib.request.Request(
+        f"https://api.razorpay.com/v1/payments/{payment_id}",
+        data=json.dumps({"notes": merged}).encode("utf-8"),
+        headers={
+            "content-type": "application/json",
+            "authorization": f"Basic {auth}",
+            "user-agent": "Mozilla/5.0",
+        },
+        method="PATCH",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
 def load_rules(csv_path: str = "NGO_Campaign_Rules.csv") -> dict:
     rules = {}
     with open(csv_path, newline="", encoding="utf-8") as f:
@@ -55,24 +79,40 @@ def load_rules(csv_path: str = "NGO_Campaign_Rules.csv") -> dict:
     return rules
 
 
-def resolve_pillar(rules: dict, explicit_code: str = "", raw_description: str = ""):
-    code = (explicit_code or "").strip().upper()
-    clean_description = (raw_description or "").strip()
+def _match_code(raw: str, rules: dict) -> str:
+    code = (raw or "").strip().upper()
+    if not code:
+        return ""
+    if code in rules:
+        return code
+    if re.split(r"[-_]", code)[0] in rules:
+        return code
+    if re.match(r"^([A-Za-z]{1,4})[0-9]*$", code) and code.rstrip("0123456789") in rules:
+        return code
+    return ""
 
-    match = re.search(r"\[([A-Za-z0-9_-]+)\]", clean_description)
-    if match:
+
+def resolve_pillar(rules: dict, explicit_code: str = "", raw_description: str = ""):
+    clean_description = (raw_description or "").strip()
+    code = _match_code(explicit_code, rules)
+
+    bracket_tokens = re.findall(r"[\[(]([A-Za-z0-9_-]+)[\])]", clean_description)
+    bracket_code = next((c for c in (_match_code(t, rules) for t in bracket_tokens) if c), "")
+    if bracket_code:
         if not code:
-            code = match.group(1).upper()
-        clean_description = re.sub(r"\[[A-Za-z0-9_-]+\]", "", clean_description).strip(" -:|")
+            code = bracket_code
+        clean_description = re.sub(r"[\[(][A-Za-z0-9_-]+[\])]", "", clean_description).strip(" -:|")
 
     if not code and clean_description:
-        prefix = re.match(r"^([A-Za-z]{1,4})(?:[-_][A-Za-z0-9]+)?(?=\s|$|[:|,])", clean_description)
-        if prefix and (prefix.group(0).upper() in rules or prefix.group(1).upper() in rules):
-            code = prefix.group(0).upper()
-            clean_description = clean_description[len(prefix.group(0)):].strip(" -:|")
+        tokens = clean_description.split()
+        for i, token in enumerate(tokens[:4]):
+            candidate = _match_code(token.strip(":|,"), rules)
+            if candidate:
+                code = candidate
+                clean_description = " ".join(t for j, t in enumerate(tokens) if j != i).strip(" -:|")
+                break
 
-    base_code = re.split(r"[-_]", code)[0] if code else ""
-
+    base_code = re.sub(r"[0-9]+$", "", re.split(r"[-_]", code)[0]) if code else ""
     rule = rules.get(code) or rules.get(base_code) or rules.get("GC") or {
         "pillar_code": "GC",
         "pillar_name": "General Corpus",
@@ -365,6 +405,8 @@ def razorpay_webhook():
         donor_note=donor_note,
         tax_id=notes.get("pan", ""),
     )
+    if result.get("status") == "processed" and notes.get("pillar_code") != result.get("pillar_code"):
+        set_payment_notes(entity.get("id", ""), notes, {"pillar_code": result["pillar_code"]})
     return jsonify(result), 200
 
 
