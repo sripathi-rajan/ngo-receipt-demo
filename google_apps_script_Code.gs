@@ -162,6 +162,10 @@ function doPost(e) {
 
     if (dedupeKey) cache.put(dedupeKey, "done", 21600);
     return ContentService.createTextOutput("ok");
+  } catch (err) {
+    console.error("doPost error:", err);
+    console.error("Stack:", err.stack);
+    return ContentService.createTextOutput("error: " + err.toString());
   } finally {
     lock.releaseLock();
   }
