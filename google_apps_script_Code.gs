@@ -174,6 +174,11 @@ function doPost(e) {
 function authorizePermissions() {
   GmailApp.getUserLabels();
   DriveApp.getRootFolder();
+  DriveApp.createFolder("test_permissions_check");
+  const testFolder = DriveApp.getFoldersByName("test_permissions_check");
+  if (testFolder.hasNext()) {
+    testFolder.next().setTrashed(true);
+  }
   setupTracker();
 }
 
