@@ -106,6 +106,12 @@ function setupTracker() {
   buildSummarySheet(ss);
 }
 
+function rebuildSummary() {
+  const ss = SpreadsheetApp.openById(SHEET_ID);
+  buildSummarySheet(ss);
+  console.log("Summary rebuilt successfully");
+}
+
 function doPost(e) {
   const data = JSON.parse(e.postData.contents);
   const expectedSecret = PropertiesService.getScriptProperties().getProperty("GAS_MAIL_SECRET") || "my_mail_secret_123";
