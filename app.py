@@ -607,10 +607,14 @@ def generate_email_content(donor_name: str, formatted_amount: str, currency_uppe
         api_key = os.getenv(env_var, "").strip()
         if api_key:
             try:
+                print(f"[AI] Trying {env_var}...")
                 return caller(prompt, api_key)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"[AI] {env_var} failed: {e}")
+        else:
+            print(f"[AI] {env_var} not set")
 
+    print("[AI] All AI attempts failed, using CSV fallback")
     return fallback_subject, fallback_body
 
 
