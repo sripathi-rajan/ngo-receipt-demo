@@ -207,3 +207,29 @@ function testDoPost() {
     console.error("Stack:", err.stack);
   }
 }
+
+function testGmailAndDrive() {
+  try {
+    console.log("Testing Gmail labels...");
+    getOrCreateLabel("Donations");
+    const pillarLabel = getOrCreateLabel("Donations/Goshalai Support");
+    console.log("Gmail labels created:", pillarLabel.getName());
+
+    console.log("Testing Drive folders...");
+    const folder = getOrCreateSubfolder(ROOT_DRIVE_FOLDER, "Goshalai Support");
+    console.log("Drive folder created:", folder.getName());
+
+    console.log("Creating test PDF blob...");
+    const pdfBlob = Utilities.newBlob("Test PDF content", "application/pdf", "test_receipt.pdf");
+    console.log("PDF blob created");
+
+    console.log("Saving to Drive...");
+    const savedFile = folder.createFile(pdfBlob);
+    console.log("File saved:", savedFile.getName(), savedFile.getUrl());
+
+    console.log("All Gmail/Drive tests passed!");
+  } catch (err) {
+    console.error("Gmail/Drive test error:", err);
+    console.error("Stack:", err.stack);
+  }
+}
