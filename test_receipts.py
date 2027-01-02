@@ -15,6 +15,7 @@ from app import (
     load_rules,
     resolve_pillar,
     build_pdf,
+    generate_email_content,
     RECEIPT_DIR,
 )
 
@@ -41,6 +42,26 @@ def print_result(result):
 def test_pillar(code, name, description):
     """Test a specific pillar"""
     print_test_header(f"Pillar: {name} ({code})")
+    
+    # First test email generation
+    rules = load_rules()
+    rule, campaign_desc = resolve_pillar(rules, code, description)
+    pillar = rule["pillar_name"]
+    
+    subject, body = generate_email_content(
+        donor_name="Test Devotee",
+        formatted_amount="INR 1,000",
+        currency_upper="INR",
+        campaign_desc=campaign_desc,
+        donor_note=f"Test donation for {name}",
+        rule=rule
+    )
+    
+    print(f"EMAIL SUBJECT:\n{subject}")
+    print(f"\nEMAIL BODY:\n{body}")
+    print()
+    
+    # Then process donation
     result = process_donation(
         payment_id=f"pay_test_{code}",
         amount_major=1000,
@@ -59,14 +80,35 @@ def test_pillar(code, name, description):
 def test_edge_case(name, payment_id, **kwargs):
     """Test an edge case"""
     print_test_header(f"Edge Case: {name}")
+    
+    # Test email generation
+    rules = load_rules()
+    explicit_code = kwargs.get('explicit_code', '')
+    raw_description = kwargs.get('raw_description', 'Test description')
+    rule, campaign_desc = resolve_pillar(rules, explicit_code, raw_description)
+    
+    subject, body = generate_email_content(
+        donor_name=kwargs.get('donor_name', 'Test Devotee'),
+        formatted_amount="INR 1,000",
+        currency_upper=kwargs.get('currency', 'INR'),
+        campaign_desc=campaign_desc,
+        donor_note=kwargs.get('donor_note', ''),
+        rule=rule
+    )
+    
+    print(f"EMAIL SUBJECT:\n{subject}")
+    print(f"\nEMAIL BODY:\n{body}")
+    print()
+    
+    # Then process donation
     result = process_donation(
         payment_id=payment_id,
         amount_major=kwargs.get('amount', 1000),
         currency=kwargs.get('currency', 'INR'),
         donor_email=kwargs.get('donor_email', 'test@example.com'),
         donor_name=kwargs.get('donor_name', 'Test Devotee'),
-        raw_description=kwargs.get('raw_description', 'Test description'),
-        explicit_code=kwargs.get('explicit_code', ''),
+        raw_description=raw_description,
+        explicit_code=explicit_code,
         donor_note=kwargs.get('donor_note', ''),
         tax_id=kwargs.get('tax_id', ''),
     )
@@ -206,6 +248,22 @@ def run_all_tests():
 
     # Edge case 10: Duplicate payment ID (should be ignored)
     print_test_header("Duplicate payment ID (should be ignored)")
+    
+    # First attempt - show email
+    rules = load_rules()
+    rule, campaign_desc = resolve_pillar(rules, "GC", "First attempt")
+    subject, body = generate_email_content(
+        donor_name="Test Devotee",
+        formatted_amount="INR 1,000",
+        currency_upper="INR",
+        campaign_desc=campaign_desc,
+        donor_note="",
+        rule=rule
+    )
+    print(f"EMAIL SUBJECT (First attempt):\n{subject}")
+    print(f"\nEMAIL BODY (First attempt):\n{body}")
+    print()
+    
     result1 = process_donation(
         payment_id="pay_test_duplicate",
         amount_major=1000,
@@ -215,7 +273,9 @@ def run_all_tests():
         raw_description="First attempt",
         explicit_code="GC",
     )
-    print(f"First attempt: {result1.get('status')}")
+    print(f"First attempt status: {result1.get('status')}")
+    
+    # Second attempt (duplicate) - no email shown since it's skipped
     result2 = process_donation(
         payment_id="pay_test_duplicate",
         amount_major=1000,
@@ -225,7 +285,7 @@ def run_all_tests():
         raw_description="Second attempt (duplicate)",
         explicit_code="GC",
     )
-    print(f"Second attempt (duplicate): {result2.get('status')}")
+    print(f"Second attempt (duplicate) status: {result2.get('status')} (skipped)")
     results.append(("Duplicate payment ID", result2))
 
     # Summary
