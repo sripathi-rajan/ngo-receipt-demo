@@ -23,7 +23,8 @@ function getPillarsFromDonations(sheet) {
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return ["General Corpus"];
   const values = sheet.getRange(2, 5, lastRow - 1, 1).getValues().flat();
-  const pillars = [...new Set(values.map((v) => String(v).trim()).filter(Boolean))];
+  const pillars = [...new Set(values.map((v) => String(v).trim()).filter(v => v && v !== ""))];
+  console.log("Pillars from donations:", pillars);
   return pillars.length ? pillars : ["General Corpus"];
 }
 
@@ -96,10 +97,6 @@ function buildSummarySheet(ss) {
 }
 
 function ensureSummarySheet(ss) {
-  const existing = ss.getSheetByName(SUMMARY_TAB);
-  if (existing && existing.getLastRow() > 0 && existing.getCharts().length > 0) {
-    return existing;
-  }
   return buildSummarySheet(ss);
 }
 
