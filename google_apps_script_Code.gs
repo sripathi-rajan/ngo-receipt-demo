@@ -15,19 +15,17 @@ const DONATION_HEADERS = [
   "Receipt PDF"
 ];
 
-const PILLARS = [
-  "General Corpus",
-  "Yagna Support",
-  "Goshalai Support",
-  "Gnanam Series Classes Vedic",
-  "Education Support",
-  "Health Care",
-  "Vedapatashala Support",
-  "Marriage Support",
-  "Destitute Women Empowerment",
-  "Last Rites Support",
-  "Dharma Samashti Upanayanam"
-];
+function getDonationsSheet(ss) {
+  return ss.getSheetByName(DONATIONS_TAB) || ss.insertSheet(DONATIONS_TAB);
+}
+
+function getPillarsFromDonations(sheet) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return ["General Corpus"];
+  const values = sheet.getRange(2, 5, lastRow - 1, 1).getValues().flat();
+  const pillars = [...new Set(values.map((v) => String(v).trim()).filter(Boolean))];
+  return pillars.length ? pillars : ["General Corpus"];
+}
 
 function getOrCreateLabel(name) {
   return GmailApp.getUserLabelByName(name) || GmailApp.createLabel(name);
@@ -58,7 +56,10 @@ function buildSummarySheet(ss) {
   sheet.getRange(1, 1).setValue("NGO Donation Tracker - Pillar-wise Summary").setFontWeight("bold").setFontSize(14);
   sheet.getRange(3, 1, 1, 3).setValues([["Pillar", "Total Amount", "Donation Count"]]).setFontWeight("bold");
 
-  const rows = PILLARS.map((pillar, i) => {
+  const donationsSheet = ss.getSheetByName(DONATIONS_TAB);
+  const pillars = donationsSheet ? getPillarsFromDonations(donationsSheet) : ["General Corpus"];
+
+  const rows = pillars.map((pillar, i) => {
     const r = 4 + i;
     return [
       pillar,
@@ -68,21 +69,21 @@ function buildSummarySheet(ss) {
   });
   sheet.getRange(4, 1, rows.length, 3).setValues(rows);
 
-  const totalRow = 4 + PILLARS.length;
+  const totalRow = 4 + pillars.length;
   sheet.getRange(totalRow, 1, 1, 3).setValues([[
     "Grand Total",
     `=SUM(${DONATIONS_TAB}!$H$2:$H)`,
     `=COUNTA(${DONATIONS_TAB}!$B$2:$B)`
   ]]).setFontWeight("bold");
 
-  sheet.getRange(4, 2, PILLARS.length + 1, 1).setNumberFormat("#,##0.00");
+  sheet.getRange(4, 2, pillars.length + 1, 1).setNumberFormat("#,##0.00");
   sheet.setColumnWidth(1, 260);
   sheet.setColumnWidth(2, 140);
   sheet.setColumnWidth(3, 140);
 
   const chart = sheet.newChart()
     .setChartType(Charts.ChartType.COLUMN)
-    .addRange(sheet.getRange(3, 1, PILLARS.length + 1, 2))
+    .addRange(sheet.getRange(3, 1, pillars.length + 1, 2))
     .setPosition(3, 5, 0, 0)
     .setOption("title", "Donation Amount by Pillar")
     .setOption("legend", { position: "none" })
@@ -110,7 +111,8 @@ function setupTracker() {
 
 function doPost(e) {
   const data = JSON.parse(e.postData.contents);
-  if (data.secret !== "my_mail_secret_123") {
+  const expectedSecret = PropertiesService.getScriptProperties().getProperty("GAS_MAIL_SECRET") || "my_mail_secret_123";
+  if (data.secret !== expectedSecret) {
     return ContentService.createTextOutput("unauthorized");
   }
 

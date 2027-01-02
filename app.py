@@ -53,9 +53,27 @@ def init_db():
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS payments (id TEXT PRIMARY KEY, created_at TEXT)")
         conn.execute(
+            "CREATE TABLE IF NOT EXISTS receipt_counters (year TEXT PRIMARY KEY, next_val INTEGER NOT NULL)"
+        )
+        conn.execute(
             "CREATE TABLE IF NOT EXISTS webhook_events ("
             "id INTEGER PRIMARY KEY AUTOINCREMENT, received_at TEXT, event TEXT, payment_id TEXT, payload TEXT)"
         )
+
+
+def alloc_receipt_no() -> str:
+    year = datetime.now(timezone.utc).year
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "INSERT OR IGNORE INTO receipt_counters (year, next_val) VALUES (?, 1)", (str(year),)
+        )
+        row = conn.execute(
+            "UPDATE receipt_counters SET next_val = next_val + 1 WHERE year = ? RETURNING next_val",
+            (str(year),),
+        ).fetchone()
+        conn.commit()
+    return f"NGO-{year}-{row[0] - 1:06d}"
 
 
 def record_event(event: str, payment_id: str, data: dict):
@@ -649,7 +667,7 @@ def process_donation(
         subject, body = generate_email_content(clean_name, formatted_amount, currency_upper, campaign_desc, clean_note, rule)
         final_desc = campaign_desc or pillar
 
-        receipt_no = f"NGO-{datetime.now(timezone.utc).year}-{payment_id[-10:]}"
+        receipt_no = alloc_receipt_no()
         pdf_path = RECEIPT_DIR / f"{receipt_no}.pdf"
         build_pdf(pdf_path, receipt_no, clean_name, donor_email, formatted_amount, pillar, final_desc, clean_note, tax_id)
     except Exception:
@@ -931,7 +949,7 @@ def debug_stamp(payment_id):
     candidate = _code_from_text(page_title, rules) or _code_from_text(page_desc, rules)
     rule, _ = resolve_pillar(rules, candidate, page_desc or page_title)
     code = rule.get("pillar_code") or "GC"
-    receipt_no = f"NGO-{datetime.now(timezone.utc).year}-{payment_id[-10:]}"
+    receipt_no = alloc_receipt_no()
     obj = _razorpay_patch(
         f"payments/{payment_id}",
         {"notes": {**existing, "pillar_code": code, "receipt_no": receipt_no}},
