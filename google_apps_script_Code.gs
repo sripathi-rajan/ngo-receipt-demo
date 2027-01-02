@@ -176,3 +176,35 @@ function authorizePermissions() {
   DriveApp.getRootFolder();
   setupTracker();
 }
+
+function testDoPost() {
+  const testData = {
+    secret: PropertiesService.getScriptProperties().getProperty("GAS_MAIL_SECRET") || "my_mail_secret_123",
+    to: "sripathi@student.tce.edu",
+    subject: "Test Receipt",
+    body: "Test body",
+    filename: "test_receipt.pdf",
+    pdf_base64: "JVBERi0xLjQKJeLjz9MKMSAwIG9iago8PAovVHlwZSAvQ2F0YWxvZwovUGFnZXMgMiAwIFIKPj4KZW5kb2JqCjIgMCBvYmoKPDwKL1R5cGUgL1BhZ2VzCi9NZWRpYUJveCBbIDAgMCA1OTUuMjggODQxLjg5IF0KL0NvdW50IDEKL0tpZHMgWyAzIDAgUiBdCj4+CmVuZG9iagozIDAgb2JqCjw8Ci9UeXBlIC9QYWdlCi9QYXJlbnQgMiAwIFIKL1Jlc291cmNlcyA8PAovRm9udCA8PAovRjEgNCAwIFIKPj4KPj4KL0NvbnRlbnRzIDUgMCBSCj4+CmVuZG9iago0IDAgb2JqCjw8Ci9UeXBlIC9Gb250Ci9TdWJ0eXBlIC9UeXBlMQovQmFzZUZvbnQgL0hlbHZldGljYQo+PgplbmRvYmoKNSAwIG9iago8PAovTGVuZ3RoIDQ0Cj4+CnN0cmVhbQpCVEQKL0YxIDI0IFRmCjEwMCA3MDAgVGQKPHsqKg==
+",
+    pillar: "Goshalai Support",
+    payment_id: "pay_test_123",
+    donor_name: "Test Devotee",
+    description: "Test description",
+    donor_note: "Test note",
+    amount: 1000
+  };
+
+  const e = {
+    postData: {
+      contents: JSON.stringify(testData)
+    }
+  };
+
+  try {
+    const result = doPost(e);
+    console.log("Test result:", result.getContent());
+  } catch (err) {
+    console.error("Test error:", err);
+    console.error("Stack:", err.stack);
+  }
+}
